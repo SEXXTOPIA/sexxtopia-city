@@ -13,7 +13,13 @@ const KINDS = ["district","location","building","floor","room","route"];
 const MAX_BYTES = 50 * 1024 * 1024; // Supabase free-plan upload cap
 const label = (list, v) => (list.find(x => x[0] === v) || [v, v])[1];
 
-const S = { me: null, points: [], videos: [], seqs: [], cur: null, steps: [], dirty: false, queue: [] };
+const S = { me: null, points: [], videos: [], seqs: [], cur: null, steps: [], dirty: false, queue: [], screens: [], ai: [], aiCur: null };
+const SCREENS = [
+  { key: "intro_movie", name: "Intro movie", kind: "video", matrix: false, help: "Plays when a player picks New. Over 50 MB? Add it as parts; they play back to back." },
+  { key: "menu_loop", name: "Menu movie loop", kind: "video", matrix: true, help: "Bird's-eye from the clouds behind the main menu, matching real time and weather." },
+  { key: "aerial_map_static", name: "Aerial map · still", kind: "image", matrix: true, help: "The still aerial map image players tap to travel." },
+  { key: "aerial_map_loop", name: "Aerial map · movie loop", kind: "video", matrix: true, help: "Looping aerial footage behind the map." }
+];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const opts = (list, sel) => list.map(([v, t]) => `<option value="${esc(v)}"${v === sel ? " selected" : ""}>${esc(t)}</option>`).join("");
@@ -58,7 +64,7 @@ async function boot() {
   $("tabs").hidden = false; $("staffTab").hidden = !me.owner;
   await loadAll();
   const want = location.hash.slice(1);
-  tab(["sequences", "videos", "map", "staff"].includes(want) && (want !== "staff" || me.owner) ? want : "sequences");
+  tab(["sequences", "videos", "screens", "map", "ai", "staff"].includes(want) && (want !== "staff" || me.owner) ? want : "sequences");
 }
 function show(which) {
   ["login", "denied"].forEach(id => $(id).hidden = id !== which);
@@ -69,19 +75,21 @@ function tab(name) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
   $("v-" + name).hidden = false;
   history.replaceState(null, "", "#" + name);
-  ({ sequences: renderSeqList, videos: renderVideos, map: renderPoints, staff: renderStaff })[name]();
+  ({ sequences: renderSeqList, videos: renderVideos, screens: renderScreens, map: renderPoints, ai: renderAiList, staff: renderStaff })[name]();
 }
 $("tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (!b) return; if (S.dirty && !confirmLeave()) return; tab(b.dataset.tab); });
 function confirmLeave() { return window.confirm ? confirm("You have unsaved changes to this sequence. Leave anyway?") : true; }
 
 async function loadAll() {
-  const [p, v, s] = await Promise.all([
+  const [p, v, s, sc, ai] = await Promise.all([
     sb.from("city_ed_map_points").select("*").order("sort_order").order("name"),
     sb.from("city_ed_videos").select("*").order("created_at", { ascending: false }),
-    sb.from("city_ed_sequences").select("*").order("updated_at", { ascending: false })
+    sb.from("city_ed_sequences").select("*").order("updated_at", { ascending: false }),
+    sb.from("city_ed_screens").select("*").order("part"),
+    sb.from("city_ed_ai_instructions").select("*").order("priority", { ascending: false }).order("updated_at", { ascending: false })
   ]);
-  for (const r of [p, v, s]) if (r.error) throw r.error;
-  S.points = p.data; S.videos = v.data; S.seqs = s.data;
+  for (const r of [p, v, s, sc, ai]) if (r.error) throw r.error;
+  S.points = p.data; S.videos = v.data; S.seqs = s.data; S.screens = sc.data; S.ai = ai.data;
 }
 const pointOpts = (sel, blank = "No map point") => `<option value="">${esc(blank)}</option>` +
   [...new Set(S.points.map(p => p.region))].map(r => `<optgroup label="${esc(r)}">` +
@@ -509,6 +517,133 @@ $("staffList").addEventListener("click", async e => {
   const { error } = await sb.rpc("city_ed_staff_remove", { p_user: id });
   if (error) return fail(error); renderStaff();
 });
+
+/* =================== GAME SCREENS =================== */
+const screenAt = (key, t, w, part = 1) => S.screens.find(x => x.screen_key === key && x.time_slot === t && x.weather === w && x.part === part);
+const thumbs = new Map();
+async function thumbFor(row) { if (!row.mime.startsWith("image/")) return null; if (!thumbs.has(row.id)) thumbs.set(row.id, await signed(row.storage_path)); return thumbs.get(row.id); }
+function renderScreens() {
+  $("screenList").innerHTML = SCREENS.map(d => {
+    const rows = d.matrix ? SLOTS.map(([t, tl]) => `<div class="h rh">${esc(tl.split(" ")[0])}</div>` + WEATHER.map(([w]) => {
+      const r = screenAt(d.key, t, w);
+      return `<button class="cell${r ? " full" : ""}" data-scr="${d.key}" data-t="${t}" data-w="${w}" aria-label="${esc(d.name)} ${esc(tl)} ${esc(w)}">${r ? (d.kind === "image" ? `<img data-thumb="${r.id}" alt="">` : "▶ " + fmtDur(r.duration_s)) : (canEdit() ? "+" : "–")}</button>`;
+    }).join("")).join("") : "";
+    const parts = !d.matrix ? S.screens.filter(x => x.screen_key === d.key).sort((a, b) => a.part - b.part) : [];
+    const filled = S.screens.filter(x => x.screen_key === d.key).length;
+    return `<div class="scard"><span class="chip ${filled ? "t" : "a"} kind">${filled ? filled + " filled" : "Empty"}</span><h3>${esc(d.name)}</h3><p class="hint">${esc(d.help)} ${d.kind === "image" ? "PNG, JPG or WebP." : "MP4, WebM or MOV, under 50 MB each."}</p>
+      ${d.matrix ? `<div class="matrix"><div></div>${WEATHER.map(([, wl]) => `<div class="h">${esc(wl)}</div>`).join("")}${rows}</div>`
+        : `<div class="parts">${parts.map(r => `<div class="row between qitem" style="margin:0"><span><b>Part ${r.part}</b> · ${esc(r.title || "")} · ${fmtDur(r.duration_s)} · ${fmtSize(r.size_bytes)}</span><button class="small" data-scr="${d.key}" data-t="any" data-w="any" data-part="${r.part}">Open</button></div>`).join("") || `<p class="hint">Not uploaded yet.</p>`}
+           ${canEdit() ? `<div><button data-scr="${d.key}" data-t="any" data-w="any" data-part="${(parts.at(-1)?.part || 0) + 1}">+ ${parts.length ? "Add next part" : "Upload intro"}</button></div>` : ""}</div>`}
+    </div>`;
+  }).join("");
+  $("screenList").querySelectorAll("img[data-thumb]").forEach(async img => { const r = S.screens.find(x => x.id === img.dataset.thumb); try { img.src = await thumbFor(r); } catch {} });
+}
+$("screenList").addEventListener("click", e => { const b = e.target.closest("[data-scr]"); if (b) openScreen(b.dataset.scr, b.dataset.t, b.dataset.w, +(b.dataset.part || 1)); });
+
+function imageSize(file) { return new Promise(res => { const i = new Image(), u = URL.createObjectURL(file); i.onload = () => { res([i.naturalWidth, i.naturalHeight]); URL.revokeObjectURL(u); }; i.onerror = () => { res([null, null]); URL.revokeObjectURL(u); }; i.src = u; }); }
+async function openScreen(key, t, w, part) {
+  const d = SCREENS.find(x => x.key === key), r = screenAt(key, t, w, part), ro = canEdit() ? "" : " disabled";
+  const accept = d.kind === "image" ? "image/png,image/jpeg,image/webp" : "video/mp4,video/webm,video/quicktime";
+  const where = d.matrix ? `${label(SLOTS, t)} · ${label(WEATHER, w)}` : `Part ${part}`;
+  modal(`<div class="row between"><h3>${esc(d.name)} · ${esc(where)}</h3><button class="small ghost" data-close>Close</button></div>
+    <div class="stage" id="scrStage">${r ? "" : `<div class="empty" style="padding-top:18%">Nothing here yet</div>`}</div>
+    <div class="fields"><label>Title<input id="scrTitle" value="${esc(r?.title || "")}"${ro}></label></div>
+    <label>AI notes for this screen (how it should play, transitions, sound, anything the builders should know)<textarea id="scrNotes"${ro}>${esc(r?.ai_notes || "")}</textarea></label>
+    ${canEdit() ? `<div class="row" style="margin-top:10px"><input type="file" id="scrFile" accept="${accept}"></div><div class="prog" style="margin-top:8px"><i id="scrProg"></i></div>` : ""}
+    <p class="err" id="scrErr"></p>
+    ${canEdit() ? `<div class="bar">${r ? `<button class="danger" id="scrDel">Remove</button>` : ""}<button class="primary" id="scrSave">${r ? "Save" : "Upload"}</button></div>` : ""}`);
+  if (r) {
+    const url = await signed(r.storage_path).catch(fail);
+    $("scrStage").innerHTML = r.mime.startsWith("image/") ? `<img src="${esc(url)}" alt="" style="width:100%;height:100%;object-fit:contain">` : `<video src="${esc(url)}" autoplay muted loop playsinline controls></video>`;
+  }
+  $("scrSave")?.addEventListener("click", async () => {
+    const f = $("scrFile").files[0], btn = $("scrSave"); $("scrErr").textContent = "";
+    if (!r && !f) return $("scrErr").textContent = "Choose a file first.";
+    try {
+      btn.disabled = true;
+      let row = { screen_key: key, time_slot: t, weather: w, part, title: $("scrTitle").value.trim() || null, ai_notes: $("scrNotes").value || null };
+      let oldPath = null;
+      if (f) {
+        if (f.size > MAX_BYTES) throw new Error(`File is ${fmtSize(f.size)}; the limit is 50 MB.${d.kind === "video" ? " Cut it into parts." : ""}`);
+        if (!accept.split(",").includes(f.type)) throw new Error("Wrong file type for this screen.");
+        const { data: { session } } = await sb.auth.getSession();
+        const safe = f.name.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+        const path = `screens/${key}/${t}_${w}_p${part}-${Date.now()}-${safe}`;
+        btn.textContent = "Uploading…";
+        await tusUpload(f, path, session.access_token, pct => $("scrProg").style.width = pct + "%");
+        const [wd, ht] = d.kind === "image" ? await imageSize(f) : [null, null];
+        Object.assign(row, { storage_path: path, mime: f.type, size_bytes: f.size, duration_s: d.kind === "video" ? await probeDuration(f) : null, width: wd, height: ht });
+        oldPath = r?.storage_path || null;
+      }
+      const q = r ? sb.from("city_ed_screens").update(row).eq("id", r.id) : sb.from("city_ed_screens").insert(row);
+      const { data, error } = await q.select().single();
+      if (error) { if (row.storage_path) await sb.storage.from(C.bucket).remove([row.storage_path]); throw error; }
+      if (oldPath) { await sb.storage.from(C.bucket).remove([oldPath]); thumbs.delete(r.id); urlCache.delete(oldPath); }
+      S.screens = S.screens.filter(x => x.id !== data.id).concat(data);
+      closeModal(); renderScreens(); toast("Saved");
+    } catch (e) { $("scrErr").textContent = e.message || String(e); btn.disabled = false; btn.textContent = r ? "Save" : "Upload"; }
+  });
+  $("scrDel")?.addEventListener("click", async () => {
+    if (!confirm(`Remove this ${d.name.toLowerCase()} (${where})?`)) return;
+    const { error } = await sb.from("city_ed_screens").delete().eq("id", r.id);
+    if (error) return fail(error);
+    await sb.storage.from(C.bucket).remove([r.storage_path]);
+    S.screens = S.screens.filter(x => x.id !== r.id); closeModal(); renderScreens(); toast("Removed");
+  });
+}
+
+/* =================== AI INSTRUCTIONS =================== */
+const AI_STATUS = [["open", "Open"], ["in_progress", "In progress"], ["done", "Done"], ["parked", "Parked"]];
+const AI_AUD = [["all", "All AI staff"], ["claude", "Claude"], ["codex", "Codex"], ["nyx", "Nyx"], ["axle", "Axle"]];
+const AI_SCOPE = [["global", "The whole game"], ["screen", "A game screen"], ["map_point", "A map point"], ["sequence", "A sequence"], ["video", "A video"]];
+function scopeOpts(type, sel) {
+  const list = type === "screen" ? SCREENS.map(d => [d.key, d.name]) : type === "map_point" ? S.points.map(p => [p.id, `${p.name} (${p.region})`])
+    : type === "sequence" ? S.seqs.map(q => [q.id, q.name]) : type === "video" ? S.videos.map(v => [v.id, v.title]) : [];
+  return `<option value="">Pick…</option>` + opts(list, sel);
+}
+function scopeName(i) {
+  if (i.scope_type === "global") return "Whole game";
+  const f = { screen: () => SCREENS.find(d => d.key === i.scope_ref)?.name, map_point: () => pointName(i.scope_ref), sequence: () => S.seqs.find(q => q.id === i.scope_ref)?.name, video: () => videoById(i.scope_ref)?.title }[i.scope_type];
+  return f?.() || "(missing)";
+}
+$("aiFilter").addEventListener("input", renderAiList);
+$("newAi").addEventListener("click", () => { if (!canEdit()) return toast("Your account can view but not edit."); S.aiCur = { id: null, title: "", body: "", scope_type: "global", scope_ref: null, audience: "all", status: "open", priority: 0 }; renderAiList(); renderAiEditor(); });
+function renderAiList() {
+  const f = $("aiFilter").value;
+  $("aiList").innerHTML = S.ai.filter(i => !f || i.status === f).map(i => `<div class="item${S.aiCur?.id === i.id ? " on" : ""}" data-ai="${i.id}"><b>${esc(i.title)}</b><small>${esc(label(AI_STATUS, i.status))} · ${esc(label(AI_AUD, i.audience))} · ${esc(scopeName(i))}</small></div>`).join("") || `<p class="hint">No instructions yet.</p>`;
+  if (!S.aiCur) renderAiEditor();
+}
+$("aiList").addEventListener("click", e => { const it = e.target.closest("[data-ai]"); if (!it) return; S.aiCur = { ...S.ai.find(i => i.id === it.dataset.ai) }; renderAiList(); renderAiEditor(); });
+function renderAiEditor() {
+  const i = S.aiCur, ro = canEdit() ? "" : " disabled";
+  if (!i) { $("aiEditor").innerHTML = `<div class="empty">Instructions for the AI staff (Claude, Codex, Nyx, Axle).<br>Write what you want built or changed, and tie it to a screen, map point, sequence or video if it's about one.</div>`; return; }
+  $("aiEditor").innerHTML = `
+    <div class="fields">
+      <label style="grid-column:1/-1">Title<input id="aiTitle" value="${esc(i.title)}" placeholder="e.g. Menu loop must crossfade between time slots"${ro}></label>
+      <label>For<select id="aiAud"${ro}>${opts(AI_AUD, i.audience)}</select></label>
+      <label>Status<select id="aiStatus"${ro}>${opts(AI_STATUS, i.status)}</select></label>
+      <label>Priority (higher first)<input id="aiPri" type="number" value="${+i.priority || 0}"${ro}></label>
+      <label>About<select id="aiScope"${ro}>${opts(AI_SCOPE, i.scope_type)}</select></label>
+      ${i.scope_type !== "global" ? `<label>Which one<select id="aiRef"${ro}>${scopeOpts(i.scope_type, i.scope_ref)}</select></label>` : ""}
+    </div>
+    <label>Instructions<textarea id="aiBody" style="min-height:260px" placeholder="Describe exactly what you want. Plain words are fine."${ro}>${esc(i.body)}</textarea></label>
+    <p class="err" id="aiErr"></p>
+    ${canEdit() ? `<div class="bar">${i.id ? `<button class="danger" id="aiDel">Delete</button>` : ""}<button class="primary" id="aiSave">Save</button></div>` : ""}`;
+  $("aiScope")?.addEventListener("input", () => { S.aiCur = { ...readAi(), scope_type: $("aiScope").value, scope_ref: null }; renderAiEditor(); });
+  $("aiSave")?.addEventListener("click", saveAi);
+  $("aiDel")?.addEventListener("click", async () => { if (!confirm("Delete this instruction?")) return; const { error } = await sb.from("city_ed_ai_instructions").delete().eq("id", i.id); if (error) return fail(error); S.ai = S.ai.filter(x => x.id !== i.id); S.aiCur = null; renderAiList(); toast("Deleted"); });
+}
+function readAi() { return { ...S.aiCur, title: $("aiTitle").value, body: $("aiBody").value, audience: $("aiAud").value, status: $("aiStatus").value, priority: +$("aiPri").value || 0, scope_type: $("aiScope").value, scope_ref: $("aiRef")?.value || null }; }
+async function saveAi() {
+  const i = readAi(); $("aiErr").textContent = "";
+  if (!i.title.trim()) return $("aiErr").textContent = "Give it a title.";
+  if (i.scope_type !== "global" && !i.scope_ref) return $("aiErr").textContent = "Pick which one it's about.";
+  const row = { title: i.title.trim(), body: i.body, audience: i.audience, status: i.status, priority: i.priority, scope_type: i.scope_type, scope_ref: i.scope_type === "global" ? null : i.scope_ref };
+  const { data, error } = i.id ? await sb.from("city_ed_ai_instructions").update(row).eq("id", i.id).select().single() : await sb.from("city_ed_ai_instructions").insert(row).select().single();
+  if (error) return $("aiErr").textContent = error.message;
+  S.ai = [data, ...S.ai.filter(x => x.id !== data.id)].sort((a, b) => b.priority - a.priority);
+  S.aiCur = { ...data }; renderAiList(); renderAiEditor(); toast("Saved");
+}
 
 window.addEventListener("beforeunload", e => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
 boot().catch(fail);
