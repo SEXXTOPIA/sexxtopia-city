@@ -139,7 +139,7 @@ function renderQueue() {
         <label>Weather shown<select data-k="weather">${opts(WEATHER, it.weather)}</select></label>
         <label>Tags (comma separated)<input data-k="tags" value="${esc(it.tags)}" placeholder="idle, travel, kirstein"></label>
       </div>
-      <div class="row between"><small>${esc(it.state)}</small>${it.state === "ready" || it.state.startsWith("failed") ? `<button class="small ghost" data-rm>Remove</button>` : ""}</div>
+      <div class="row between"><small class="qstate">${esc(it.state)}</small>${it.state === "ready" || it.state.startsWith("failed") ? `<button class="small ghost" data-rm>Remove</button>` : ""}</div>
       <div class="prog"><i style="width:${it.pct}%"></i></div>
     </div>`).join("") + `<div class="bar"><button class="ghost" id="qClear">Clear finished</button><button class="primary" id="qGo">Upload all</button></div>`;
 }
@@ -149,7 +149,7 @@ $("queue").addEventListener("click", e => {
   if (e.target.id === "qClear") { S.queue = S.queue.filter(x => x.state !== "done"); renderQueue(); }
   if (e.target.dataset.rm != null) { const id = e.target.closest("[data-q]").dataset.q; S.queue = S.queue.filter(x => x.id !== id); renderQueue(); }
 });
-function setQ(it, patch) { Object.assign(it, patch); const box = document.querySelector(`[data-q="${it.id}"]`); if (box) { box.querySelector(".prog i").style.width = it.pct + "%"; box.querySelector(".row.between small").textContent = it.state; } }
+function setQ(it, patch) { Object.assign(it, patch); const box = document.querySelector(`[data-q="${it.id}"]`); if (box) { box.querySelector(".prog i").style.width = it.pct + "%"; box.querySelector(".qstate").textContent = it.state; } }
 
 async function uploadAll() {
   const { data: { session } } = await sb.auth.getSession();
@@ -167,7 +167,7 @@ async function uploadAll() {
       if (error) { await sb.storage.from(C.bucket).remove([path]); throw error; }
       S.videos.unshift(data);
       setQ(it, { state: "done", pct: 100 });
-    } catch (e) { setQ(it, { state: "failed: " + (e.message || e) }); }
+    } catch (e) { setQ(it, { state: /413|Maximum size/i.test(String(e.message || e)) ? "failed: file is bigger than the project upload limit (raise it in Supabase → Storage settings)" : "failed: " + (e.message || e) }); }
   }
   renderVideos();
 }
