@@ -10,6 +10,7 @@ const SLOTS = [["any","Any time"],["dawn","Dawn 5–7"],["morning","Morning 7–
 const WEATHER = [["any","Any weather"],["clear","Clear"],["rain","Rain"],["thunder","Thunder"],["snow","Snow"]];
 const TRIGGERS = [["arrive","arrives at"],["leave","leaves"],["interact","interacts with"],["enter_region","enters the region of"],["manual","is sent by game code to"]];
 const KINDS = ["district","location","building","floor","room","route"];
+const MAX_BYTES = 50 * 1024 * 1024; // Supabase free-plan upload cap
 const label = (list, v) => (list.find(x => x[0] === v) || [v, v])[1];
 
 const S = { me: null, points: [], videos: [], seqs: [], cur: null, steps: [], dirty: false, queue: [] };
@@ -122,7 +123,7 @@ async function addFiles(files) {
   if (!canEdit()) return toast("Your account can view but not upload.");
   for (const f of files) {
     if (!/^video\/(mp4|webm|quicktime)$/.test(f.type)) { toast(`${f.name}: not an MP4, WebM or MOV`); continue; }
-    if (f.size > 500 * 1024 * 1024) { toast(`${f.name}: over 500 MB`); continue; }
+    if (f.size > MAX_BYTES) { toast(`${f.name} is ${fmtSize(f.size)}. The limit is 50 MB: export a smaller version or cut it into parts and add them as consecutive video steps.`, 7000); continue; }
     S.queue.push({ id: uid(), file: f, title: f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "), point: "", slot: guessSlot(f.name), weather: guessWeather(f.name), tags: "", pct: 0, state: "ready", duration: await probeDuration(f) });
   }
   renderQueue();
