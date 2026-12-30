@@ -318,7 +318,7 @@ function renderSeqEditor() {
     <div class="cue">When a player <b>${esc(label(TRIGGERS, s.trigger_event))}</b> <b>${esc(pointName(s.map_point_id))}</b>${s.map_point_id ? ` (${esc(S.points.find(p => p.id === s.map_point_id)?.region || "")})` : ""}
       during <b>${esc(label(SLOTS, s.time_slot))}</b> in <b>${esc(label(WEATHER, s.weather))}</b>, play these ${S.steps.length} step(s) in order.</div>
     <div class="steps" id="steps">${S.steps.map(renderStep).join("") || `<p class="hint">No steps yet. Add a video or a dialogue below.</p>`}</div>
-    ${canEdit() ? `<div class="row"><button data-add="video">+ Video</button><button data-add="dialogue">+ Dialogue</button></div>` : ""}
+    ${canEdit() ? `<div class="row"><button data-add="video">+ Video</button><button data-add="dialogue">+ Dialogue</button><button data-add="live_call">+ Live call</button></div>` : ""}
     <div class="bar">
       ${s.id && canEdit() ? `<button class="danger" id="seqDel">Delete sequence</button>` : ""}
       <button id="seqPrev"${S.steps.length ? "" : " disabled"}>Preview</button>
@@ -329,6 +329,22 @@ function renderSeqEditor() {
 function renderStep(st, i) {
   const n = S.steps.length, ro = canEdit() ? "" : " disabled";
   const ctrl = canEdit() ? `<div class="row"><button class="small" data-mv="-1"${i === 0 ? " disabled" : ""} aria-label="Move up">↑</button><button class="small" data-mv="1"${i === n - 1 ? " disabled" : ""} aria-label="Move down">↓</button><button class="small danger" data-rmstep aria-label="Remove step">✕</button></div>` : "";
+  if (st.step_type === "live_call") {
+    const c = st.call || {}, vs = (k, lab, req) => `<label>${lab}${req ? " *" : ""}<select data-call="${k}"${ro}>${videoOpts(c[k], S.cur.map_point_id)}</select></label>`;
+    return `<div class="step call" data-st="${st.id}"><div class="num">${i + 1}${ctrl}</div><div>
+      <span class="chip p">Live call</span>
+      <p class="hint" style="margin:6px 0 0">Calls a real player's CityS3xCode through Camel Toe.LIVE. While they talk, the talking loops play in time with their voice; when they're quiet, the idle loop plays.</p>
+      <div class="fields">
+        <label>CityS3xCode to call *<input data-call="code" value="${esc(c.code || "")}" placeholder="Kirstein's CityS3xCode"${ro}></label>
+        <label>Ring for (seconds)<input type="number" min="5" max="120" data-call="ring_seconds" value="${+c.ring_seconds || 30}"${ro}></label>
+        ${vs("idle_video_id", "Idle / listening loop", false)}
+        ${vs("talk_video_id", "Talking loop (calm)", true)}
+        ${vs("talk_loud_video_id", "Talking loop (animated)", false)}
+        ${vs("hangup_video_id", "Hang-up clip", false)}
+        <label>If nobody answers<select data-call="no_answer"${ro}><option value="">Go to the next step</option>${S.steps.filter(x => x.id !== st.id).map(x => `<option value="${x.id}"${x.id === c.no_answer ? " selected" : ""}>Go to ${esc(stepLabel(x.id))}</option>`).join("")}<option value="end"${c.no_answer === "end" ? " selected" : ""}>End sequence</option></select></label>
+      </div>
+    </div></div>`;
+  }
   if (st.step_type === "video") {
     return `<div class="step vid" data-st="${st.id}"><div class="num">${i + 1}${ctrl}</div><div>
       <div class="row between"><span class="chip t">Video</span><span class="row"><label class="row" style="color:var(--ink)"><input type="checkbox" data-k="loop" style="width:auto;min-height:0"${st.loop ? " checked" : ""}${ro}> Loop until tapped</label></span></div>
@@ -360,7 +376,7 @@ function syncSeqHistory() {
   u.textContent = `↶ Undo${seqHistory.undos ? ` (${seqHistory.undos})` : ""}`;
   r.textContent = `Redo ↷${seqHistory.redos ? ` (${seqHistory.redos})` : ""}`;
 }
-const fieldKey = t => [t.dataset.f, t.dataset.k, t.dataset.mk, t.dataset.ck, t.closest("[data-st]")?.dataset.st, t.closest("[data-m]")?.dataset.m, t.closest("[data-c]")?.dataset.c].join("|");
+const fieldKey = t => [t.dataset.f, t.dataset.k, t.dataset.call, t.dataset.mk, t.dataset.ck, t.closest("[data-st]")?.dataset.st, t.closest("[data-m]")?.dataset.m, t.closest("[data-c]")?.dataset.c].join("|");
 
 $("seqEditor").addEventListener("input", e => {
   const t = e.target, f = t.dataset.f;
@@ -368,6 +384,7 @@ $("seqEditor").addEventListener("input", e => {
   if (f) { S.cur[f] = t.type === "checkbox" ? t.checked : t.type === "number" ? +t.value : t.value; dirty(); if (t.tagName === "SELECT" || t.type === "checkbox") { renderSeqEditor(); } return; }
   const stEl = t.closest("[data-st]"); if (!stEl) return;
   const st = S.steps.find(x => x.id === stEl.dataset.st);
+  if (t.dataset.call) st.call = { ...(st.call || {}), [t.dataset.call]: t.dataset.call === "ring_seconds" ? +t.value : (t.value || null) };
   if (t.dataset.k) st[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value || null;
   if (t.dataset.mk) { const m = st.markers[+t.closest("[data-m]").dataset.m]; m[t.dataset.mk] = t.dataset.mk === "at" ? +t.value : t.value; }
   if (t.dataset.ck) { const c = st.choices[+t.closest("[data-c]").dataset.c]; c[t.dataset.ck] = t.value || null; }
@@ -377,6 +394,7 @@ $("seqEditor").addEventListener("click", async e => {
   const t = e.target;
   if (t.id === "seqUndo") return seqHistory.undo();
   if (t.id === "seqRedo") return seqHistory.redo();
+  if (t.dataset.add === "live_call") { seqHistory.record(); S.steps.push({ id: uid(), step_type: "live_call", call: { code: "", ring_seconds: 30, idle_video_id: null, talk_video_id: null, talk_loud_video_id: null, hangup_video_id: null, no_answer: null }, choices: [], markers: [], wait_for: "call_end" }); dirty(); renderSeqEditor(); return; }
   if (t.dataset.add) { seqHistory.record(); S.steps.push(t.dataset.add === "video" ? { id: uid(), step_type: "video", video_id: null, loop: false, markers: [], choices: [], wait_for: "end" } : { id: uid(), step_type: "dialogue", speaker: "", line: "", choices: [], markers: [], wait_for: "tap" }); dirty(); renderSeqEditor(); return; }
   if (t.id === "seqSave") return saveSeq();
   if (t.id === "seqDel") return delSeq();
@@ -399,6 +417,7 @@ async function saveSeq() {
   if (!s.name.trim()) return toast("Give the sequence a name");
   if (s.is_active && !s.map_point_id && s.trigger_event !== "manual") return toast("Pick a map point before making it live");
   if (S.steps.some(st => st.step_type === "video" && !st.video_id)) return toast("Every video step needs a video");
+  if (S.steps.some(st => st.step_type === "live_call" && (!st.call?.code || !st.call?.talk_video_id))) return toast("Live call steps need a CityS3xCode and a talking loop");
   const p = S.points.find(x => x.id === s.map_point_id);
   const row = { name: s.name.trim(), description: s.description || null, trigger_event: s.trigger_event, map_point_id: s.map_point_id || null, region: p?.region || null, time_slot: s.time_slot, weather: s.weather, priority: +s.priority || 0, once_per_player: !!s.once_per_player, is_active: !!s.is_active };
   const btn = $("seqSave"); btn.disabled = true; btn.textContent = "Saving…";
@@ -422,6 +441,11 @@ async function saveSeq() {
   } catch (e) { fail(e); btn.disabled = false; btn.textContent = "Save changes"; }
 }
 function stepRow(st, seqId, position) {
+  if (st.step_type === "live_call") {
+    const c = st.call || {};
+    return { id: st.id, sequence_id: seqId, position, step_type: "live_call", video_id: null, loop: false, speaker: null, line: null, choices: [], markers: [], wait_for: "call_end",
+      call: { code: String(c.code || "").trim(), ring_seconds: Math.min(120, Math.max(5, +c.ring_seconds || 30)), idle_video_id: c.idle_video_id || null, talk_video_id: c.talk_video_id || null, talk_loud_video_id: c.talk_loud_video_id || null, hangup_video_id: c.hangup_video_id || null, no_answer: c.no_answer || null } };
+  }
   const dlg = st.step_type === "dialogue";
   const choices = (st.choices || []).filter(c => c.label && c.label.trim()).map(c => ({ label: c.label.trim(), goto: c.goto || null }));
   return { id: st.id, sequence_id: seqId, position, step_type: st.step_type,
@@ -449,6 +473,24 @@ async function playSeq() {
     stage.querySelector(".dialog")?.remove(); $("subl").textContent = ""; vid.onended = null; vid.ontimeupdate = null; vid.onclick = null;
     if (idx == null || idx < 0 || idx >= steps.length) { $("pstat").textContent = "End of sequence."; vid.pause(); return; }
     i = idx; const st = steps[i]; $("pstat").textContent = `Step ${i + 1} of ${steps.length}`;
+    if (st.step_type === "live_call") {
+      const c = st.call || {}, idle = videoById(c.idle_video_id), talk = videoById(c.talk_video_id), bye = videoById(c.hangup_video_id);
+      const loop = async v => { if (!v) return; vid.src = await signed(v.storage_path); vid.loop = true; vid.play().catch(() => {}); };
+      await loop(idle || talk);
+      $("pstat").textContent += ` · calling ${c.code || "?"} (simulated)`;
+      const box = document.createElement("div"); box.className = "dialog";
+      box.innerHTML = `<b>Live call · ${esc(c.code || "")}</b><div>In the game this rings their real CityS3xCode for ${+c.ring_seconds || 30}s. Simulate:</div><div class="row"><button class="small primary" data-a="yes">She answers</button><button class="small" data-a="no">No answer</button></div>`;
+      box.addEventListener("click", async ev => {
+        const a = ev.target.closest("[data-a]")?.dataset.a; if (!a) return;
+        if (a === "no") { const g = c.no_answer; return go(g === "end" ? -1 : g ? steps.findIndex(x => x.id === g) : i + 1); }
+        if (a === "yes") { box.innerHTML = `<b>Connected</b><div>Talking loop plays while she speaks, idle when quiet.</div><div class="row"><button class="small" data-a="quiet">She's quiet</button><button class="small" data-a="talk">She talks</button><button class="small" data-a="loud">She's animated</button><button class="small primary" data-a="bye">Hang up</button></div>`; return loop(talk); }
+        if (a === "talk") return loop(talk);
+        if (a === "loud") return loop(videoById(c.talk_loud_video_id) || talk);
+        if (a === "quiet") return loop(idle || talk);
+        if (a === "bye") { box.remove(); if (bye) { vid.src = await signed(bye.storage_path); vid.loop = false; vid.play().catch(() => {}); vid.onended = () => go(i + 1); } else go(i + 1); }
+      });
+      stage.appendChild(box); return;
+    }
     if (st.step_type === "video") {
       const v = videoById(st.video_id); if (!v) { $("pstat").textContent += " · no video picked, skipping"; return go(i + 1); }
       vid.src = await signed(v.storage_path); vid.loop = !!st.loop; vid.play().catch(() => {});
