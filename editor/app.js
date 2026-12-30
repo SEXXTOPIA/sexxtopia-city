@@ -1,5 +1,5 @@
-/* Sexxtopia City Game Editor
- * Data lives in Supabase (PlexstormEvolved), tables city_ed_*; videos in the private "city-editor" bucket.
+/* next4rcade — game editor for NextBoxIT games (projects: Sexxtopia City, Dpiz/KDot, …)
+ * Data lives in Supabase (PlexstormEvolved), tables city_ed_* (every row has project_id); media in the private "city-editor" bucket.
  * Model: map points (cue variables) → sequences (trigger + time/weather filter) → ordered steps (video | dialogue).
  */
 {
@@ -11,14 +11,18 @@ const WEATHER = [["any","Any weather"],["clear","Clear"],["rain","Rain"],["thund
 const TRIGGERS = [["arrive","arrives at"],["leave","leaves"],["interact","interacts with"],["enter_region","enters the region of"],["manual","is sent by game code to"]];
 const KINDS = ["district","location","building","floor","room","route"];
 // No accept= on file inputs: on phones it forces the Photos picker. Check the type here instead.
-const EXT_MIME = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
+const EXT_MIME = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", aac: "audio/aac" };
+const VIDEO_RE = /^video\/(mp4|webm|quicktime)$/, AUDIO_RE = /^audio\/(mpeg|mp3|wav|x-wav|wave|vnd\.wave|ogg|mp4|x-m4a|aac)$/, IMAGE_RE = /^image\/(png|jpeg|webp)$/;
+const isAudio = m => AUDIO_RE.test(m || "");
 const mimeOf = f => (f.type && f.type !== "application/octet-stream" ? f.type : EXT_MIME[(f.name.split(".").pop() || "").toLowerCase()] || f.type || "");
 const MAX_BYTES = 50 * 1024 * 1024; // Supabase free-plan upload cap
 const label = (list, v) => (list.find(x => x[0] === v) || [v, v])[1];
 
-const S = { me: null, points: [], videos: [], seqs: [], cur: null, steps: [], dirty: false, queue: [], screens: [], ai: [], aiCur: null };
+const S = { projects: [], P: null, me: null, points: [], videos: [], seqs: [], cur: null, steps: [], dirty: false, queue: [], screens: [], ai: [], aiCur: null };
 const SCREENS = [
   { key: "intro_movie", name: "Intro movie", kind: "video", matrix: false, help: "Plays when a player picks New. Over 50 MB? Add it as parts; they play back to back." },
+  { key: "intro_soundtrack", name: "Intro soundtrack", kind: "audio", matrix: false, help: "Plays with the intro movie from its first frame. Over 50 MB? Add parts; they play back to back." },
+  { key: "menu_music", name: "Menu music", kind: "audio", matrix: false, help: "Loops under the main menu." },
   { key: "menu_loop", name: "Menu movie loop", kind: "video", matrix: true, help: "Bird's-eye from the clouds behind the main menu, matching real time and weather." },
   { key: "aerial_map_static", name: "Aerial map · still", kind: "image", matrix: true, help: "The still aerial map image players tap to travel." },
   { key: "aerial_map_loop", name: "Aerial map · movie loop", kind: "video", matrix: true, help: "Looping aerial footage behind the map." }
@@ -31,11 +35,14 @@ const fmtSize = b => b == null ? "" : b > 1e9 ? (b / 1e9).toFixed(2) + " GB" : (
 const fmtDur = s => s == null ? "" : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 const pointName = id => (S.points.find(p => p.id === id) || {}).name || id || "No map point";
 const videoById = id => S.videos.find(v => v.id === id);
+const proj = () => S.projects.find(p => p.id === S.P) || {};
+const useSlots = () => proj().settings?.time_slots !== false, useWeather = () => proj().settings?.weather !== false;
+const onlyVideos = () => S.videos.filter(v => !isAudio(v.mime)), onlyAudio = () => S.videos.filter(v => isAudio(v.mime));
 
 function toast(msg, ms = 2600) { const t = $("toast"); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, ms); }
 function fail(e) { console.error(e); toast("Error: " + (e?.message || e), 5000); }
 function modal(html) { $("sheet").innerHTML = html; $("modal").hidden = false; }
-function closeModal() { $("sheet").querySelectorAll("video").forEach(v => { v.pause(); v.removeAttribute("src"); v.load(); }); $("modal").hidden = true; $("sheet").innerHTML = ""; }
+function closeModal() { $("sheet").querySelectorAll("video, audio").forEach(v => { v.pause(); v.removeAttribute("src"); v.load(); }); $("modal").hidden = true; $("sheet").innerHTML = ""; }
 $("modal").addEventListener("click", e => { if (e.target.id === "modal" || e.target.dataset.close != null) closeModal(); });
 
 /* ---------- City clock (Eastern, six fixed slots) ---------- */
@@ -65,6 +72,7 @@ async function boot() {
   $("signOut").hidden = false;
   if (!me.view) { show("denied"); return; }
   $("tabs").hidden = false; $("staffTab").hidden = !me.owner;
+  await loadProjects();
   await loadAll();
   const want = location.hash.slice(1);
   tab(["sequences", "videos", "studio", "screens", "map", "ai", "staff"].includes(want) && (want !== "staff" || me.owner) ? want : "sequences");
@@ -84,13 +92,73 @@ function tab(name) {
 $("tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (!b) return; if (S.dirty && !confirmLeave()) return; tab(b.dataset.tab); });
 function confirmLeave() { return window.confirm ? confirm("You have unsaved changes to this sequence. Leave anyway?") : true; }
 
+async function loadProjects() {
+  const { data, error } = await sb.from("city_ed_projects").select("*").order("sort_order").order("name");
+  if (error) throw error;
+  S.projects = data;
+  let saved = null; try { saved = localStorage.getItem("n4r.project"); } catch {}
+  S.P = data.some(p => p.id === saved) ? saved : data[0]?.id;
+  renderProjSel();
+}
+function renderProjSel() {
+  const sel = $("projSel");
+  sel.innerHTML = S.projects.map(p => `<option value="${esc(p.id)}"${p.id === S.P ? " selected" : ""}>${esc(p.name)}</option>`).join("") +
+    (S.me?.owner ? `<option disabled>──────────</option><option value="__settings">Project settings…</option><option value="__new">+ New project…</option>` : "");
+  sel.hidden = false;
+  document.body.classList.toggle("no-slots", !useSlots());
+  document.body.classList.toggle("no-weather", !useWeather());
+  document.title = `${proj().name || "Project"} · next4rcade`;
+}
+$("projSel").addEventListener("change", async e => {
+  const v = e.target.value;
+  if (v === "__new" || v === "__settings") { e.target.value = S.P; return editProject(v === "__new" ? null : proj()); }
+  if (S.dirty && !confirmLeave()) { e.target.value = S.P; return; }
+  await switchProject(v);
+});
+async function switchProject(id) {
+  S.P = id; try { localStorage.setItem("n4r.project", id); } catch {}
+  S.cur = null; S.steps = []; S.dirty = false; S.aiCur = null; S.queue = [];
+  renderProjSel();
+  await loadAll(); fillVideoFilters(); renderQueue();
+  const cur = document.querySelector("#tabs button.on")?.dataset.tab || "sequences";
+  tab(cur);
+  toast(`Opened ${proj().name}`);
+}
+function editProject(p) {
+  const isNew = !p; p = p || { id: "", name: "", description: "", settings: { time_slots: false, weather: false } };
+  modal(`<div class="row between"><h3>${isNew ? "New project" : "Project settings"}</h3><button class="small ghost" data-close>Close</button></div>
+    <div class="fields">
+      <label>Name<input id="pjName" value="${esc(p.name)}" placeholder="e.g. Enchanted Encounters"></label>
+      <label>ID (lowercase, permanent)<input id="pjId" value="${esc(p.id)}" ${isNew ? "" : "disabled"} placeholder="enchanted-encounters"></label>
+    </div>
+    <label>Description<textarea id="pjDesc">${esc(p.description || "")}</textarea></label>
+    <div class="row" style="margin-top:10px">
+      <label class="row" style="color:var(--ink)"><input type="checkbox" id="pjSlots" style="width:auto;min-height:0"${p.settings?.time_slots !== false ? " checked" : ""}> Uses real time of day (Dawn…Night)</label>
+      <label class="row" style="color:var(--ink)"><input type="checkbox" id="pjWeather" style="width:auto;min-height:0"${p.settings?.weather !== false ? " checked" : ""}> Uses weather</label>
+    </div>
+    <p class="err" id="pjErr"></p>
+    <div class="bar"><button class="primary" id="pjSave">${isNew ? "Create project" : "Save"}</button></div>`);
+  $("pjName").addEventListener("input", () => { if (isNew && !$("pjId")._t) $("pjId").value = $("pjName").value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40); });
+  $("pjId").addEventListener("input", () => $("pjId")._t = true);
+  $("pjSave").addEventListener("click", async () => {
+    const row = { name: $("pjName").value.trim(), description: $("pjDesc").value || null, settings: { ...(p.settings || {}), time_slots: $("pjSlots").checked, weather: $("pjWeather").checked } };
+    if (!row.name) return $("pjErr").textContent = "Give the project a name.";
+    let r;
+    if (isNew) { row.id = $("pjId").value.trim(); if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(row.id)) return $("pjErr").textContent = "ID: lowercase letters, numbers and dashes."; row.sort_order = S.projects.length + 1; r = await sb.from("city_ed_projects").insert(row).select().single(); }
+    else r = await sb.from("city_ed_projects").update(row).eq("id", p.id).select().single();
+    if (r.error) return $("pjErr").textContent = r.error.message;
+    S.projects = S.projects.filter(x => x.id !== r.data.id).concat(r.data).sort((a, b) => a.sort_order - b.sort_order);
+    closeModal();
+    if (isNew) await switchProject(r.data.id); else { renderProjSel(); const cur = document.querySelector("#tabs button.on")?.dataset.tab || "sequences"; tab(cur); toast("Saved"); }
+  });
+}
 async function loadAll() {
   const [p, v, s, sc, ai] = await Promise.all([
-    sb.from("city_ed_map_points").select("*").order("sort_order").order("name"),
-    sb.from("city_ed_videos").select("*").order("created_at", { ascending: false }),
-    sb.from("city_ed_sequences").select("*").order("updated_at", { ascending: false }),
-    sb.from("city_ed_screens").select("*").order("part"),
-    sb.from("city_ed_ai_instructions").select("*").order("priority", { ascending: false }).order("updated_at", { ascending: false })
+    sb.from("city_ed_map_points").select("*").eq("project_id", S.P).order("sort_order").order("name"),
+    sb.from("city_ed_videos").select("*").eq("project_id", S.P).order("created_at", { ascending: false }),
+    sb.from("city_ed_sequences").select("*").eq("project_id", S.P).order("updated_at", { ascending: false }),
+    sb.from("city_ed_screens").select("*").eq("project_id", S.P).order("part"),
+    sb.from("city_ed_ai_instructions").select("*").eq("project_id", S.P).order("priority", { ascending: false }).order("updated_at", { ascending: false })
   ]);
   for (const r of [p, v, s, sc, ai]) if (r.error) throw r.error;
   S.points = p.data; S.videos = v.data; S.seqs = s.data; S.screens = sc.data; S.ai = ai.data;
@@ -113,7 +181,7 @@ async function signed(path) {
 
 /* =================== VIDEOS =================== */
 // The picker opens natively from its <label>; tablets block script-triggered pickers on hidden inputs.
-for (const id of ["fileIn", "fileInMedia"]) $(id).addEventListener("change", e => { const files = [...e.target.files]; e.target.value = ""; if (files.length) { toast(`Adding ${files.length} file${files.length === 1 ? "" : "s"}…`); addFiles(files); } });
+for (const id of ["fileIn", "fileInMedia", "fileInAudio"]) $(id).addEventListener("change", e => { const files = [...e.target.files]; e.target.value = ""; if (files.length) { toast(`Adding ${files.length} file${files.length === 1 ? "" : "s"}…`); addFiles(files); } });
 const drop = $("drop");
 ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
 ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
@@ -137,13 +205,47 @@ async function addFiles(files) {
   const added = [];
   for (const f of files) {
     const it = { id: uid(), file: f, title: f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "), point: "", slot: guessSlot(f.name), weather: guessWeather(f.name), tags: "", pct: 0, state: "ready", duration: null };
-    if (!/^video\/(mp4|webm|quicktime)$/.test(mimeOf(f))) it.state = "skipped: not an MP4, WebM or MOV" + (f.type ? ` (${f.type})` : "");
-    else if (f.size > MAX_BYTES) it.state = `skipped: ${fmtSize(f.size)} is over the 50 MB limit. Export a smaller version or cut it into parts.`;
+    if (!VIDEO_RE.test(mimeOf(f)) && !AUDIO_RE.test(mimeOf(f))) it.state = "skipped: not a video (MP4, WebM, MOV) or audio file (WAV, MP3, OGG, M4A)" + (f.type ? ` (${f.type})` : "");
+    else if (f.size > MAX_BYTES) it.state = AUDIO_RE.test(mimeOf(f)) ? `skipped: ${fmtSize(f.size)} is over the 50 MB limit. Export it as MP3 to shrink it.` : `too big: ${fmtSize(f.size)}. Tap "Auto-split" to cut it into parts under 45 MB.`;
     S.queue.push(it); added.push(it);
   }
   renderQueue();
   $("queue").scrollIntoView({ behavior: "smooth", block: "start" });
   for (const it of added) if (it.state === "ready") { it.duration = await probeDuration(it.file); renderQueue(); }
+}
+/* ---------- Auto-split: cut a big video into parts under 45 MB, without re-encoding when possible ---------- */
+async function autoSplit(it) {
+  const MB = window.Mediabunny, TARGET = 45 * 1024 * 1024;
+  if (!MB?.Conversion) return setQ(it, { state: "failed: this browser can't split video. Use a current Chrome or Edge." });
+  try {
+    const dur = it.duration || await probeDuration(it.file);
+    if (!dur) throw new Error("couldn't read the video's length");
+    let n = Math.ceil(it.file.size / TARGET), parts;
+    for (let attempt = 0; attempt < 3; attempt++, n++) {
+      parts = [];
+      const len = dur / n;
+      for (let k = 0; k < n; k++) {
+        setQ(it, { state: `splitting… part ${k + 1} of ${n}`, pct: Math.round(k / n * 100) });
+        const input = new MB.Input({ source: new MB.BlobSource(it.file), formats: MB.ALL_FORMATS });
+        const target = new MB.BufferTarget();
+        const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: "in-memory" }), target });
+        const conv = await MB.Conversion.init({ input, output, trim: { start: k * len, end: Math.min(dur, (k + 1) * len) } });
+        if (!conv.isValid) throw new Error("this video's format can't be split here");
+        conv.onProgress = p => setQ(it, { pct: Math.round((k + p) / n * 100) });
+        await conv.execute();
+        const blob = new Blob([target.buffer], { type: "video/mp4" });
+        if (blob.size > MAX_BYTES) { parts = null; break; }
+        parts.push({ blob, start: k * len, end: Math.min(dur, (k + 1) * len) });
+      }
+      if (parts) break;
+    }
+    if (!parts) throw new Error("parts still came out over 50 MB");
+    const base = it.title.trim() || "Video", idx = S.queue.indexOf(it);
+    const items = parts.map((p, k) => ({ ...it, id: uid(), file: new File([p.blob], `${base.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-part${k + 1}.mp4`, { type: "video/mp4" }),
+      title: `${base} (part ${k + 1} of ${parts.length})`, duration: p.end - p.start, pct: 0, state: "ready" }));
+    S.queue.splice(idx, 1, ...items); renderQueue();
+    toast(`Split into ${items.length} parts. Tap Upload all.`, 5000);
+  } catch (e) { console.error(e); setQ(it, { state: "failed to split: " + (e.message || e), pct: 0 }); }
 }
 function renderQueue() {
   const q = S.queue;
@@ -153,11 +255,11 @@ function renderQueue() {
       <div class="fields">
         <label>Title<input data-k="title" value="${esc(it.title)}"></label>
         <label>Map point<select data-k="point">${pointOpts(it.point)}</select></label>
-        <label>Time of day shown<select data-k="slot">${opts(SLOTS, it.slot)}</select></label>
-        <label>Weather shown<select data-k="weather">${opts(WEATHER, it.weather)}</select></label>
+        <label class="f-slot">Time of day shown<select data-k="slot">${opts(SLOTS, it.slot)}</select></label>
+        <label class="f-weather">Weather shown<select data-k="weather">${opts(WEATHER, it.weather)}</select></label>
         <label>Tags (comma separated)<input data-k="tags" value="${esc(it.tags)}" placeholder="idle, travel, kirstein"></label>
       </div>
-      <div class="row between"><small class="qstate">${esc(it.state)}</small>${it.state === "ready" || it.state.startsWith("failed") || it.state.startsWith("skipped") ? `<button class="small ghost" data-rm>Remove</button>` : ""}</div>
+      <div class="row between"><small class="qstate">${esc(it.state)}</small>${it.state.startsWith("too big") && canEdit() ? `<button class="small primary" data-split>Auto-split</button>` : ""}${it.state === "ready" || it.state.startsWith("too big") || it.state.startsWith("failed") || it.state.startsWith("skipped") ? `<button class="small ghost" data-rm>Remove</button>` : ""}</div>
       <div class="prog"><i style="width:${it.pct}%"></i></div>
     </div>`).join("") + `<div class="bar"><button class="ghost" id="qClear">Clear finished</button><button class="primary" id="qGo">Upload all</button></div>`;
 }
@@ -165,6 +267,7 @@ $("queue").addEventListener("input", e => { const box = e.target.closest("[data-
 $("queue").addEventListener("click", e => {
   if (e.target.id === "qGo") uploadAll();
   if (e.target.id === "qClear") { S.queue = S.queue.filter(x => x.state !== "done"); renderQueue(); }
+  if (e.target.dataset.split != null) { const it = S.queue.find(x => x.id === e.target.closest("[data-q]").dataset.q); if (it) autoSplit(it); return; }
   if (e.target.dataset.rm != null) { const id = e.target.closest("[data-q]").dataset.q; S.queue = S.queue.filter(x => x.id !== id); renderQueue(); }
 });
 function setQ(it, patch) { Object.assign(it, patch); const box = document.querySelector(`[data-q="${it.id}"]`); if (box) { box.querySelector(".prog i").style.width = it.pct + "%"; box.querySelector(".qstate").textContent = it.state; } }
@@ -172,7 +275,7 @@ function setQ(it, patch) { Object.assign(it, patch); const box = document.queryS
 async function uploadAll() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return toast("Signed out. Sign in again.");
-  for (const it of S.queue.filter(x => x.state === "ready" || x.state.startsWith("failed"))) {
+  for (const it of S.queue.filter(x => x.state === "ready" || (x.state.startsWith("failed") && !x.state.startsWith("failed to split")))) {
     if (!it.title.trim()) { setQ(it, { state: "failed: needs a title" }); continue; }
     const safe = it.file.name.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
     const path = `videos/${it.point || "unsorted"}/${Date.now()}-${safe}`;
@@ -180,7 +283,7 @@ async function uploadAll() {
       setQ(it, { state: "uploading…" });
       await tusUpload(it.file, path, session.access_token, pct => setQ(it, { pct }));
       const p = S.points.find(x => x.id === it.point);
-      const row = { title: it.title.trim(), storage_path: path, mime: mimeOf(it.file), size_bytes: it.file.size, duration_s: it.duration, map_point_id: it.point || null, region: p?.region || null, time_slot: it.slot, weather: it.weather, tags: it.tags.split(",").map(t => t.trim()).filter(Boolean) };
+      const row = { project_id: S.P, title: it.title.trim(), storage_path: path, mime: mimeOf(it.file), size_bytes: it.file.size, duration_s: it.duration, map_point_id: it.point || null, region: p?.region || null, time_slot: it.slot, weather: it.weather, tags: it.tags.split(",").map(t => t.trim()).filter(Boolean) };
       const { data, error } = await sb.from("city_ed_videos").insert(row).select().single();
       if (error) { await sb.storage.from(C.bucket).remove([path]); throw error; }
       S.videos.unshift(data);
@@ -215,12 +318,12 @@ function fillVideoFilters() {
 }
 function renderVideos() {
   if (!$("vRegion").options.length || $("vRegion").options.length < 2) fillVideoFilters();
-  const q = $("vSearch").value.toLowerCase(), r = $("vRegion").value, pt = $("vPoint").value, sl = $("vSlot").value;
+  const q = $("vSearch").value.toLowerCase(), r = $("vRegion").value, pt = $("vPoint").value, sl = $("vSlot").value, kd = $("vKind").value;
   const list = S.videos.filter(v => (!q || v.title.toLowerCase().includes(q) || v.tags.some(t => t.toLowerCase().includes(q)))
-    && (!r || v.region === r) && (!pt || v.map_point_id === pt) && (!sl || v.time_slot === sl));
+    && (!r || v.region === r) && (!pt || v.map_point_id === pt) && (!sl || v.time_slot === sl) && (!kd || (kd === "audio") === isAudio(v.mime)));
   $("vGrid").innerHTML = list.length ? list.map(v => `
     <div class="card" data-v="${v.id}">
-      <div class="poster" data-play>▶ Preview</div>
+      <div class="poster" data-play>${isAudio(v.mime) ? "♪ Listen" : "▶ Preview"}</div>
       <div class="body">
         <b>${esc(v.title)}</b>
         <small>${esc(pointName(v.map_point_id))}</small><br>
@@ -230,7 +333,7 @@ function renderVideos() {
       </div>
     </div>`).join("") : `<div class="empty">No videos yet${q || r || pt || sl ? " match these filters" : ". Drop some in above"}.</div>`;
 }
-["vSearch", "vRegion", "vPoint", "vSlot"].forEach(id => $(id).addEventListener("input", renderVideos));
+["vSearch", "vRegion", "vPoint", "vSlot", "vKind"].forEach(id => $(id).addEventListener("input", renderVideos));
 $("vGrid").addEventListener("click", async e => {
   const card = e.target.closest("[data-v]"); if (!card) return;
   const v = videoById(card.dataset.v);
@@ -247,8 +350,9 @@ $("vGrid").addEventListener("click", async e => {
   }
 });
 async function previewVideo(v) {
-  modal(`<div class="row between"><h3>${esc(v.title)}</h3><button class="small ghost" data-close>Close</button></div><div class="stage"><video controls playsinline autoplay></video></div>`);
-  try { $("sheet").querySelector("video").src = await signed(v.storage_path); } catch (e) { fail(e); }
+  const aud = isAudio(v.mime);
+  modal(`<div class="row between"><h3>${esc(v.title)}</h3><button class="small ghost" data-close>Close</button></div>${aud ? `<audio controls autoplay style="width:100%;margin-top:12px"></audio>` : `<div class="stage"><video controls playsinline autoplay></video></div>`}`);
+  try { $("sheet").querySelector(aud ? "audio" : "video").src = await signed(v.storage_path); } catch (e) { fail(e); }
 }
 function editVideo(v) {
   const ro = canEdit() ? "" : " disabled";
@@ -256,8 +360,8 @@ function editVideo(v) {
     <div class="fields">
       <label>Title<input id="evTitle" value="${esc(v.title)}"${ro}></label>
       <label>Map point<select id="evPoint"${ro}>${pointOpts(v.map_point_id)}</select></label>
-      <label>Time of day shown<select id="evSlot"${ro}>${opts(SLOTS, v.time_slot)}</select></label>
-      <label>Weather shown<select id="evWeather"${ro}>${opts(WEATHER, v.weather)}</select></label>
+      <label class="f-slot">Time of day shown<select id="evSlot"${ro}>${opts(SLOTS, v.time_slot)}</select></label>
+      <label class="f-weather">Weather shown<select id="evWeather"${ro}>${opts(WEATHER, v.weather)}</select></label>
       <label>Tags<input id="evTags" value="${esc(v.tags.join(", "))}"${ro}></label>
     </div>
     <label>Notes<textarea id="evNotes"${ro}>${esc(v.notes || "")}</textarea></label>
@@ -299,7 +403,7 @@ $("seqList").addEventListener("click", async e => {
 });
 
 function videoOpts(sel, pointId) {
-  const near = S.videos.filter(v => pointId && v.map_point_id === pointId), rest = S.videos.filter(v => !near.includes(v));
+  const vids = onlyVideos(), near = vids.filter(v => pointId && v.map_point_id === pointId), rest = vids.filter(v => !near.includes(v));
   const o = v => `<option value="${v.id}"${v.id === sel ? " selected" : ""}>${esc(v.title)} · ${esc(label(SLOTS, v.time_slot).split(" ")[0])}</option>`;
   return `<option value="">Pick a video…</option>` + (near.length ? `<optgroup label="At this map point">${near.map(o).join("")}</optgroup>` : "") + (rest.length ? `<optgroup label="All other videos">${rest.map(o).join("")}</optgroup>` : "");
 }
@@ -314,8 +418,8 @@ function renderSeqEditor() {
       <label>Name<input data-f="name" value="${esc(s.name)}"${ro}></label>
       <label>When a player…<select data-f="trigger_event"${ro}>${opts(TRIGGERS, s.trigger_event)}</select></label>
       <label>Map point (variable X)<select data-f="map_point_id"${ro}>${pointOpts(s.map_point_id, "Pick a map point…")}</select></label>
-      <label>Only during<select data-f="time_slot"${ro}>${opts(SLOTS, s.time_slot)}</select></label>
-      <label>Only in<select data-f="weather"${ro}>${opts(WEATHER, s.weather)}</select></label>
+      <label class="f-slot">Only during<select data-f="time_slot"${ro}>${opts(SLOTS, s.time_slot)}</select></label>
+      <label class="f-weather">Only in<select data-f="weather"${ro}>${opts(WEATHER, s.weather)}</select></label>
       <label>Priority (higher wins)<input type="number" data-f="priority" value="${+s.priority || 0}"${ro}></label>
     </div>
     <div class="row">
@@ -326,7 +430,7 @@ function renderSeqEditor() {
     <div class="cue">When a player <b>${esc(label(TRIGGERS, s.trigger_event))}</b> <b>${esc(pointName(s.map_point_id))}</b>${s.map_point_id ? ` (${esc(S.points.find(p => p.id === s.map_point_id)?.region || "")})` : ""}
       during <b>${esc(label(SLOTS, s.time_slot))}</b> in <b>${esc(label(WEATHER, s.weather))}</b>, play these ${S.steps.length} step(s) in order.</div>
     <div class="steps" id="steps">${S.steps.map(renderStep).join("") || `<p class="hint">No steps yet. Add a video or a dialogue below.</p>`}</div>
-    ${canEdit() ? `<div class="row"><button data-add="video">+ Video</button><button data-add="dialogue">+ Dialogue</button><button data-add="live_call">+ Live call</button></div>` : ""}
+    ${canEdit() ? `<div class="row"><button data-add="video">+ Video</button><button data-add="dialogue">+ Dialogue</button><button data-add="live_call">+ Live call</button><button data-add="sound">+ Sound</button></div>` : ""}
     <div class="bar">
       ${s.id && canEdit() ? `<button class="danger" id="seqDel">Delete sequence</button>` : ""}
       <button id="seqPrev"${S.steps.length ? "" : " disabled"}>Preview</button>
@@ -337,6 +441,19 @@ function renderSeqEditor() {
 function renderStep(st, i) {
   const n = S.steps.length, ro = canEdit() ? "" : " disabled";
   const ctrl = canEdit() ? `<div class="row"><button class="small" data-mv="-1"${i === 0 ? " disabled" : ""} aria-label="Move up">↑</button><button class="small" data-mv="1"${i === n - 1 ? " disabled" : ""} aria-label="Move down">↓</button><button class="small danger" data-rmstep aria-label="Remove step">✕</button></div>` : "";
+  if (st.step_type === "sound") {
+    const so = st.sound || {}, list = onlyAudio();
+    return `<div class="step snd" data-st="${st.id}"><div class="num">${i + 1}${ctrl}</div><div>
+      <span class="chip a">Sound</span>
+      <div class="fields">
+        <label style="grid-column:1/-1">Audio *<select data-snd="audio_id"${ro}><option value="">Pick an audio file…</option>${list.map(a => `<option value="${a.id}"${a.id === so.audio_id ? " selected" : ""}>${esc(a.title)} · ${fmtDur(a.duration_s)}</option>`).join("")}</select></label>
+        <label>Volume (%)<input type="number" min="0" max="100" data-snd="volume" value="${so.volume ?? 100}"${ro}></label>
+        <label class="row" style="color:var(--ink)"><input type="checkbox" data-snd="loop" style="width:auto;min-height:0"${so.loop ? " checked" : ""}${ro}> Loop</label>
+        <label class="row" style="color:var(--ink)"><input type="checkbox" data-snd="wait" style="width:auto;min-height:0"${so.wait ? " checked" : ""}${ro}> Wait until it ends before the next step</label>
+      </div>
+      <p class="hint" style="margin:0">Without "wait", the sound keeps playing under the next steps (music, ambience).${list.length ? "" : " Upload audio on the Media tab first."}</p>
+    </div></div>`;
+  }
   if (st.step_type === "live_call") {
     const c = st.call || {}, vs = (k, lab, req) => `<label>${lab}${req ? " *" : ""}<select data-call="${k}"${ro}>${videoOpts(c[k], S.cur.map_point_id)}</select></label>`;
     return `<div class="step call" data-st="${st.id}"><div class="num">${i + 1}${ctrl}</div><div>
@@ -384,7 +501,7 @@ function syncSeqHistory() {
   u.textContent = `↶ Undo${seqHistory.undos ? ` (${seqHistory.undos})` : ""}`;
   r.textContent = `Redo ↷${seqHistory.redos ? ` (${seqHistory.redos})` : ""}`;
 }
-const fieldKey = t => [t.dataset.f, t.dataset.k, t.dataset.call, t.dataset.mk, t.dataset.ck, t.closest("[data-st]")?.dataset.st, t.closest("[data-m]")?.dataset.m, t.closest("[data-c]")?.dataset.c].join("|");
+const fieldKey = t => [t.dataset.f, t.dataset.k, t.dataset.call, t.dataset.snd, t.dataset.mk, t.dataset.ck, t.closest("[data-st]")?.dataset.st, t.closest("[data-m]")?.dataset.m, t.closest("[data-c]")?.dataset.c].join("|");
 
 $("seqEditor").addEventListener("input", e => {
   const t = e.target, f = t.dataset.f;
@@ -392,6 +509,7 @@ $("seqEditor").addEventListener("input", e => {
   if (f) { S.cur[f] = t.type === "checkbox" ? t.checked : t.type === "number" ? +t.value : t.value; dirty(); if (t.tagName === "SELECT" || t.type === "checkbox") { renderSeqEditor(); } return; }
   const stEl = t.closest("[data-st]"); if (!stEl) return;
   const st = S.steps.find(x => x.id === stEl.dataset.st);
+  if (t.dataset.snd) st.sound = { ...(st.sound || {}), [t.dataset.snd]: t.type === "checkbox" ? t.checked : t.dataset.snd === "volume" ? Math.max(0, Math.min(100, +t.value || 0)) : (t.value || null) };
   if (t.dataset.call) st.call = { ...(st.call || {}), [t.dataset.call]: t.dataset.call === "ring_seconds" ? +t.value : (t.value || null) };
   if (t.dataset.k) st[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value || null;
   if (t.dataset.mk) { const m = st.markers[+t.closest("[data-m]").dataset.m]; m[t.dataset.mk] = t.dataset.mk === "at" ? +t.value : t.value; }
@@ -402,6 +520,7 @@ $("seqEditor").addEventListener("click", async e => {
   const t = e.target;
   if (t.id === "seqUndo") return seqHistory.undo();
   if (t.id === "seqRedo") return seqHistory.redo();
+  if (t.dataset.add === "sound") { seqHistory.record(); S.steps.push({ id: uid(), step_type: "sound", sound: { audio_id: null, loop: false, volume: 100, wait: false }, choices: [], markers: [], wait_for: "none" }); dirty(); renderSeqEditor(); return; }
   if (t.dataset.add === "live_call") { seqHistory.record(); S.steps.push({ id: uid(), step_type: "live_call", call: { code: "", ring_seconds: 30, idle_video_id: null, talk_video_id: null, talk_loud_video_id: null, hangup_video_id: null, no_answer: null }, choices: [], markers: [], wait_for: "call_end" }); dirty(); renderSeqEditor(); return; }
   if (t.dataset.add) { seqHistory.record(); S.steps.push(t.dataset.add === "video" ? { id: uid(), step_type: "video", video_id: null, loop: false, markers: [], choices: [], wait_for: "end" } : { id: uid(), step_type: "dialogue", speaker: "", line: "", choices: [], markers: [], wait_for: "tap" }); dirty(); renderSeqEditor(); return; }
   if (t.id === "seqSave") return saveSeq();
@@ -425,9 +544,10 @@ async function saveSeq() {
   if (!s.name.trim()) return toast("Give the sequence a name");
   if (s.is_active && !s.map_point_id && s.trigger_event !== "manual") return toast("Pick a map point before making it live");
   if (S.steps.some(st => st.step_type === "video" && !st.video_id)) return toast("Every video step needs a video");
+  if (S.steps.some(st => st.step_type === "sound" && !st.sound?.audio_id)) return toast("Every sound step needs an audio file");
   if (S.steps.some(st => st.step_type === "live_call" && (!st.call?.code || !st.call?.talk_video_id))) return toast("Live call steps need a CityS3xCode and a talking loop");
   const p = S.points.find(x => x.id === s.map_point_id);
-  const row = { name: s.name.trim(), description: s.description || null, trigger_event: s.trigger_event, map_point_id: s.map_point_id || null, region: p?.region || null, time_slot: s.time_slot, weather: s.weather, priority: +s.priority || 0, once_per_player: !!s.once_per_player, is_active: !!s.is_active };
+  const row = { project_id: S.P, name: s.name.trim(), description: s.description || null, trigger_event: s.trigger_event, map_point_id: s.map_point_id || null, region: p?.region || null, time_slot: s.time_slot, weather: s.weather, priority: +s.priority || 0, once_per_player: !!s.once_per_player, is_active: !!s.is_active };
   const btn = $("seqSave"); btn.disabled = true; btn.textContent = "Saving…";
   try {
     let saved;
@@ -449,6 +569,11 @@ async function saveSeq() {
   } catch (e) { fail(e); btn.disabled = false; btn.textContent = "Save changes"; }
 }
 function stepRow(st, seqId, position) {
+  if (st.step_type === "sound") {
+    const so = st.sound || {};
+    return { id: st.id, sequence_id: seqId, position, step_type: "sound", video_id: null, loop: false, speaker: null, line: null, choices: [], markers: [], call: {}, wait_for: so.wait ? "end" : "none",
+      sound: { audio_id: so.audio_id || null, loop: !!so.loop, volume: so.volume ?? 100, wait: !!so.wait } };
+  }
   if (st.step_type === "live_call") {
     const c = st.call || {};
     return { id: st.id, sequence_id: seqId, position, step_type: "live_call", video_id: null, loop: false, speaker: null, line: null, choices: [], markers: [], wait_for: "call_end",
@@ -481,6 +606,15 @@ async function playSeq() {
     stage.querySelector(".dialog")?.remove(); $("subl").textContent = ""; vid.onended = null; vid.ontimeupdate = null; vid.onclick = null;
     if (idx == null || idx < 0 || idx >= steps.length) { $("pstat").textContent = "End of sequence."; vid.pause(); return; }
     i = idx; const st = steps[i]; $("pstat").textContent = `Step ${i + 1} of ${steps.length}`;
+    if (st.step_type === "sound") {
+      const so = st.sound || {}, a = videoById(so.audio_id);
+      if (!a) return go(i + 1);
+      const el = document.createElement("audio"); el.hidden = true; $("sheet").appendChild(el);
+      el.src = await signed(a.storage_path); el.loop = !!so.loop; el.volume = (so.volume ?? 100) / 100; el.play().catch(() => {});
+      $("pstat").textContent += ` · ♪ ${a.title}`;
+      if (so.wait && !so.loop) el.onended = () => go(i + 1); else go(i + 1);
+      return;
+    }
     if (st.step_type === "live_call") {
       const c = st.call || {}, idle = videoById(c.idle_video_id), talk = videoById(c.talk_video_id), bye = videoById(c.hangup_video_id);
       const loop = async v => { if (!v) return; vid.src = await signed(v.storage_path); vid.loop = true; vid.play().catch(() => {}); };
@@ -547,10 +681,10 @@ function editPoint(p) {
   $("pName").addEventListener("input", () => { if (isNew && !$("pId")._touched) $("pId").value = $("pName").value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60); });
   $("pId").addEventListener("input", () => $("pId")._touched = true);
   $("pSave").addEventListener("click", async () => {
-    const row = { name: $("pName").value.trim(), region: $("pRegion").value.trim(), parent_id: $("pParent").value || null, kind: $("pKind").value, sort_order: +$("pSort").value || 0, notes: $("pNotes").value || null };
+    const row = { project_id: S.P, name: $("pName").value.trim(), region: $("pRegion").value.trim(), parent_id: $("pParent").value || null, kind: $("pKind").value, sort_order: +$("pSort").value || 0, notes: $("pNotes").value || null };
     if (!row.name || !row.region) return $("pErr").textContent = "Name and region are required.";
     let r;
-    if (isNew) { row.id = $("pId").value.trim(); if (!/^[a-z0-9][a-z0-9._-]{1,80}$/.test(row.id)) return $("pErr").textContent = "ID: lowercase letters, numbers, dots and dashes."; r = await sb.from("city_ed_map_points").insert(row).select().single(); }
+    if (isNew) { row.id = $("pId").value.trim(); if (S.P !== "sexxtopia-city" && row.id && !row.id.startsWith(S.P + ".")) row.id = S.P + "." + row.id; if (!/^[a-z0-9][a-z0-9._-]{1,80}$/.test(row.id)) return $("pErr").textContent = "ID: lowercase letters, numbers, dots and dashes."; r = await sb.from("city_ed_map_points").insert(row).select().single(); }
     else r = await sb.from("city_ed_map_points").update(row).eq("id", p.id).select().single();
     if (r.error) return $("pErr").textContent = r.error.message;
     if (isNew) S.points.push(r.data); else Object.assign(S.points.find(x => x.id === p.id), r.data);
@@ -594,16 +728,17 @@ const thumbs = new Map();
 async function thumbFor(row) { if (!row.mime.startsWith("image/")) return null; if (!thumbs.has(row.id)) thumbs.set(row.id, await signed(row.storage_path)); return thumbs.get(row.id); }
 function renderScreens() {
   $("screenList").innerHTML = SCREENS.map(d => {
-    const rows = d.matrix ? SLOTS.map(([t, tl]) => `<div class="h rh">${esc(tl.split(" ")[0])}</div>` + WEATHER.map(([w]) => {
+    const SL = useSlots() ? SLOTS : SLOTS.slice(0, 1), WE = useWeather() ? WEATHER : WEATHER.slice(0, 1);
+    const rows = d.matrix ? SL.map(([t, tl]) => `<div class="h rh">${esc(tl.split(" ")[0])}</div>` + WE.map(([w]) => {
       const r = screenAt(d.key, t, w);
-      return `<button class="cell${r ? " full" : ""}" data-scr="${d.key}" data-t="${t}" data-w="${w}" aria-label="${esc(d.name)} ${esc(tl)} ${esc(w)}">${r ? (d.kind === "image" ? `<img data-thumb="${r.id}" alt="">` : "▶ " + fmtDur(r.duration_s)) : (canEdit() ? "+" : "–")}</button>`;
+      return `<button class="cell${r ? " full" : ""}" data-scr="${d.key}" data-t="${t}" data-w="${w}" aria-label="${esc(d.name)} ${esc(tl)} ${esc(w)}">${r ? (d.kind === "image" ? `<img data-thumb="${r.id}" alt="">` : (d.kind === "audio" ? "♪ " : "▶ ") + fmtDur(r.duration_s)) : (canEdit() ? "+" : "–")}</button>`;
     }).join("")).join("") : "";
     const parts = !d.matrix ? S.screens.filter(x => x.screen_key === d.key).sort((a, b) => a.part - b.part) : [];
     const filled = S.screens.filter(x => x.screen_key === d.key).length;
-    return `<div class="scard"><span class="chip ${filled ? "t" : "a"} kind">${filled ? filled + " filled" : "Empty"}</span><h3>${esc(d.name)}</h3><p class="hint">${esc(d.help)} ${d.kind === "image" ? "PNG, JPG or WebP." : "MP4, WebM or MOV, under 50 MB each."}</p>
-      ${d.matrix ? `<div class="matrix"><div></div>${WEATHER.map(([, wl]) => `<div class="h">${esc(wl)}</div>`).join("")}${rows}</div>`
+    return `<div class="scard"><span class="chip ${filled ? "t" : "a"} kind">${filled ? filled + " filled" : "Empty"}</span><h3>${esc(d.name)}</h3><p class="hint">${esc(d.help)} ${d.kind === "image" ? "PNG, JPG or WebP." : d.kind === "audio" ? "WAV, MP3, OGG or M4A, under 50 MB each." : "MP4, WebM or MOV, under 50 MB each."}</p>
+      ${d.matrix ? `<div class="matrix" style="grid-template-columns:110px repeat(${WE.length},minmax(0,1fr))"><div></div>${WE.map(([, wl]) => `<div class="h">${esc(wl)}</div>`).join("")}${rows}</div>`
         : `<div class="parts">${parts.map(r => `<div class="row between qitem" style="margin:0"><span><b>Part ${r.part}</b> · ${esc(r.title || "")} · ${fmtDur(r.duration_s)} · ${fmtSize(r.size_bytes)}</span><button class="small" data-scr="${d.key}" data-t="any" data-w="any" data-part="${r.part}">Open</button></div>`).join("") || `<p class="hint">Not uploaded yet.</p>`}
-           ${canEdit() ? `<div><button data-scr="${d.key}" data-t="any" data-w="any" data-part="${(parts.at(-1)?.part || 0) + 1}">+ ${parts.length ? "Add next part" : "Upload intro"}</button></div>` : ""}</div>`}
+           ${canEdit() ? `<div><button data-scr="${d.key}" data-t="any" data-w="any" data-part="${(parts.at(-1)?.part || 0) + 1}">+ ${parts.length ? "Add next part" : "Upload"}</button></div>` : ""}</div>`}
     </div>`;
   }).join("");
   $("screenList").querySelectorAll("img[data-thumb]").forEach(async img => { const r = S.screens.find(x => x.id === img.dataset.thumb); try { img.src = await thumbFor(r); } catch {} });
@@ -613,7 +748,8 @@ $("screenList").addEventListener("click", e => { const b = e.target.closest("[da
 function imageSize(file) { return new Promise(res => { const i = new Image(), u = URL.createObjectURL(file); i.onload = () => { res([i.naturalWidth, i.naturalHeight]); URL.revokeObjectURL(u); }; i.onerror = () => { res([null, null]); URL.revokeObjectURL(u); }; i.src = u; }); }
 async function openScreen(key, t, w, part) {
   const d = SCREENS.find(x => x.key === key), r = screenAt(key, t, w, part), ro = canEdit() ? "" : " disabled";
-  const accept = d.kind === "image" ? "image/png,image/jpeg,image/webp" : "video/mp4,video/webm,video/quicktime";
+  const accept = d.kind === "image" ? "image/png,image/jpeg,image/webp" : d.kind === "audio" ? "audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/aac" : "video/mp4,video/webm,video/quicktime";
+  const typeOk = m => (d.kind === "image" ? IMAGE_RE : d.kind === "audio" ? AUDIO_RE : VIDEO_RE).test(m);
   const where = d.matrix ? `${label(SLOTS, t)} · ${label(WEATHER, w)}` : `Part ${part}`;
   modal(`<div class="row between"><h3>${esc(d.name)} · ${esc(where)}</h3><button class="small ghost" data-close>Close</button></div>
     <div class="stage" id="scrStage">${r ? "" : `<div class="empty" style="padding-top:18%">Nothing here yet</div>`}</div>
@@ -624,25 +760,25 @@ async function openScreen(key, t, w, part) {
     ${canEdit() ? `<div class="bar">${r ? `<button class="danger" id="scrDel">Remove</button>` : ""}<button class="primary" id="scrSave">${r ? "Save" : "Upload"}</button></div>` : ""}`);
   if (r) {
     const url = await signed(r.storage_path).catch(fail);
-    $("scrStage").innerHTML = r.mime.startsWith("image/") ? `<img src="${esc(url)}" alt="" style="width:100%;height:100%;object-fit:contain">` : `<video src="${esc(url)}" autoplay muted loop playsinline controls></video>`;
+    $("scrStage").innerHTML = isAudio(r.mime) ? `<audio src="${esc(url)}" controls autoplay style="width:90%;margin:20% 5% 0"></audio>` : r.mime.startsWith("image/") ? `<img src="${esc(url)}" alt="" style="width:100%;height:100%;object-fit:contain">` : `<video src="${esc(url)}" autoplay muted loop playsinline controls></video>`;
   }
   $("scrSave")?.addEventListener("click", async () => {
     const f = $("scrFile").files[0], btn = $("scrSave"); $("scrErr").textContent = "";
     if (!r && !f) return $("scrErr").textContent = "Choose a file first.";
     try {
       btn.disabled = true;
-      let row = { screen_key: key, time_slot: t, weather: w, part, title: $("scrTitle").value.trim() || null, ai_notes: $("scrNotes").value || null };
+      let row = { project_id: S.P, screen_key: key, time_slot: t, weather: w, part, title: $("scrTitle").value.trim() || null, ai_notes: $("scrNotes").value || null };
       let oldPath = null;
       if (f) {
         if (f.size > MAX_BYTES) throw new Error(`File is ${fmtSize(f.size)}; the limit is 50 MB.${d.kind === "video" ? " Cut it into parts." : ""}`);
-        if (!accept.split(",").includes(mimeOf(f))) throw new Error("Wrong file type for this screen.");
+        if (!typeOk(mimeOf(f))) throw new Error("Wrong file type for this screen.");
         const { data: { session } } = await sb.auth.getSession();
         const safe = f.name.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
         const path = `screens/${key}/${t}_${w}_p${part}-${Date.now()}-${safe}`;
         btn.textContent = "Uploading…";
         await tusUpload(f, path, session.access_token, pct => $("scrProg").style.width = pct + "%");
         const [wd, ht] = d.kind === "image" ? await imageSize(f) : [null, null];
-        Object.assign(row, { storage_path: path, mime: mimeOf(f), size_bytes: f.size, duration_s: d.kind === "video" ? await probeDuration(f) : null, width: wd, height: ht });
+        Object.assign(row, { storage_path: path, mime: mimeOf(f), size_bytes: f.size, duration_s: d.kind !== "image" ? await probeDuration(f) : null, width: wd, height: ht });
         oldPath = r?.storage_path || null;
       }
       const q = r ? sb.from("city_ed_screens").update(row).eq("id", r.id) : sb.from("city_ed_screens").insert(row);
@@ -708,7 +844,7 @@ async function saveAi() {
   const i = readAi(); $("aiErr").textContent = "";
   if (!i.title.trim()) return $("aiErr").textContent = "Give it a title.";
   if (i.scope_type !== "global" && !i.scope_ref) return $("aiErr").textContent = "Pick which one it's about.";
-  const row = { title: i.title.trim(), body: i.body, audience: i.audience, status: i.status, priority: i.priority, scope_type: i.scope_type, scope_ref: i.scope_type === "global" ? null : i.scope_ref };
+  const row = { project_id: S.P, title: i.title.trim(), body: i.body, audience: i.audience, status: i.status, priority: i.priority, scope_type: i.scope_type, scope_ref: i.scope_type === "global" ? null : i.scope_ref };
   const { data, error } = i.id ? await sb.from("city_ed_ai_instructions").update(row).eq("id", i.id).select().single() : await sb.from("city_ed_ai_instructions").insert(row).select().single();
   if (error) return $("aiErr").textContent = error.message;
   S.ai = [data, ...S.ai.filter(x => x.id !== data.id)].sort((a, b) => b.priority - a.priority);
@@ -722,12 +858,12 @@ async function addToLibrary(out, title, from, notes, onPct) {
   const safe = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "clip";
   const path = `videos/${from?.map_point_id || "unsorted"}/${Date.now()}-${safe}.${out.ext}`;
   await tusUpload(new File([out.blob], `${safe}.${out.ext}`, { type: out.mime }), path, session.access_token, onPct);
-  const row = { title, storage_path: path, mime: out.mime, size_bytes: out.blob.size, duration_s: out.duration, map_point_id: from?.map_point_id || null, region: from?.region || null, time_slot: from?.time_slot || "any", weather: from?.weather || "any", tags: from?.tags || [], notes };
+  const row = { project_id: S.P, title, storage_path: path, mime: out.mime, size_bytes: out.blob.size, duration_s: out.duration, map_point_id: from?.map_point_id || null, region: from?.region || null, time_slot: from?.time_slot || "any", weather: from?.weather || "any", tags: from?.tags || [], notes };
   const { data, error } = await sb.from("city_ed_videos").insert(row).select().single();
   if (error) { await sb.storage.from(C.bucket).remove([path]); throw error; }
   S.videos.unshift(data);
 }
-const studio = window.makeStudio({ $, esc, toast, fail, uid, fmtDur, fmtSize, signed, videoById, canEdit, addToLibrary, maxBytes: MAX_BYTES, videos: () => S.videos });
+const studio = window.makeStudio({ $, esc, toast, fail, uid, fmtDur, fmtSize, signed, videoById, canEdit, addToLibrary, maxBytes: MAX_BYTES, videos: () => onlyVideos() });
 
 /* ---------- Keyboard: Ctrl/Cmd+Z undo, Ctrl+Shift+Z or Ctrl+Y redo ---------- */
 document.addEventListener("keydown", e => {
