@@ -57,7 +57,7 @@ main{padding:20px;max-width:1400px;margin:0 auto}
 .cue b{color:var(--teal)}
 .steps{display:grid;gap:10px;margin:14px 0}
 .step{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px}
-.step.dlg{border-left:3px solid var(--amber)}.step.vid{border-left:3px solid var(--teal)}
+.step.dlg{border-left:3px solid var(--amber)}.step.call{border-left:3px solid var(--pink)}.step.vid{border-left:3px solid var(--teal)}
 .num{font:700 22px "Chakra Petch";color:var(--dim);text-align:center}
 .num .row{flex-direction:column;gap:4px;margin-top:6px}
 .sub{display:grid;gap:6px;margin-top:8px}
