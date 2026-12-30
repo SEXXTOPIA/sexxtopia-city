@@ -3,6 +3,7 @@
   --pink:#ff2e88;--teal:#19e3d6;--amber:#ffb547;--bad:#ff5a5a;
   color-scheme:dark;
 }
+[hidden]{display:none!important}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif}
 body{min-height:100vh;background:
