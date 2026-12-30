@@ -113,7 +113,7 @@ async function signed(path) {
 
 /* =================== VIDEOS =================== */
 // The picker opens natively from its <label>; tablets block script-triggered pickers on hidden inputs.
-$("fileIn").addEventListener("change", e => { addFiles(e.target.files); e.target.value = ""; });
+$("fileIn").addEventListener("change", e => { const files = [...e.target.files]; e.target.value = ""; addFiles(files); });
 const drop = $("drop");
 ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
 ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
@@ -125,6 +125,7 @@ function probeDuration(file) {
     const url = URL.createObjectURL(file);
     v.onloadedmetadata = () => { res(isFinite(v.duration) ? v.duration : null); URL.revokeObjectURL(url); };
     v.onerror = () => { res(null); URL.revokeObjectURL(url); };
+    setTimeout(() => { res(null); URL.revokeObjectURL(url); }, 5000); // some tablets never fire either event
     v.src = url;
   });
 }
@@ -133,12 +134,16 @@ function guessWeather(name) { const n = name.toLowerCase(); return (WEATHER.find
 
 async function addFiles(files) {
   if (!canEdit()) return toast("Your account can view but not upload.");
+  const added = [];
   for (const f of files) {
-    if (!/^video\/(mp4|webm|quicktime)$/.test(mimeOf(f))) { toast(`${f.name}: not an MP4, WebM or MOV`); continue; }
-    if (f.size > MAX_BYTES) { toast(`${f.name} is ${fmtSize(f.size)}. The limit is 50 MB: export a smaller version or cut it into parts and add them as consecutive video steps.`, 7000); continue; }
-    S.queue.push({ id: uid(), file: f, title: f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "), point: "", slot: guessSlot(f.name), weather: guessWeather(f.name), tags: "", pct: 0, state: "ready", duration: await probeDuration(f) });
+    const it = { id: uid(), file: f, title: f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "), point: "", slot: guessSlot(f.name), weather: guessWeather(f.name), tags: "", pct: 0, state: "ready", duration: null };
+    if (!/^video\/(mp4|webm|quicktime)$/.test(mimeOf(f))) it.state = "skipped: not an MP4, WebM or MOV" + (f.type ? ` (${f.type})` : "");
+    else if (f.size > MAX_BYTES) it.state = `skipped: ${fmtSize(f.size)} is over the 50 MB limit. Export a smaller version or cut it into parts.`;
+    S.queue.push(it); added.push(it);
   }
   renderQueue();
+  $("queue").scrollIntoView({ behavior: "smooth", block: "start" });
+  for (const it of added) if (it.state === "ready") { it.duration = await probeDuration(it.file); renderQueue(); }
 }
 function renderQueue() {
   const q = S.queue;
@@ -152,7 +157,7 @@ function renderQueue() {
         <label>Weather shown<select data-k="weather">${opts(WEATHER, it.weather)}</select></label>
         <label>Tags (comma separated)<input data-k="tags" value="${esc(it.tags)}" placeholder="idle, travel, kirstein"></label>
       </div>
-      <div class="row between"><small class="qstate">${esc(it.state)}</small>${it.state === "ready" || it.state.startsWith("failed") ? `<button class="small ghost" data-rm>Remove</button>` : ""}</div>
+      <div class="row between"><small class="qstate">${esc(it.state)}</small>${it.state === "ready" || it.state.startsWith("failed") || it.state.startsWith("skipped") ? `<button class="small ghost" data-rm>Remove</button>` : ""}</div>
       <div class="prog"><i style="width:${it.pct}%"></i></div>
     </div>`).join("") + `<div class="bar"><button class="ghost" id="qClear">Clear finished</button><button class="primary" id="qGo">Upload all</button></div>`;
 }
