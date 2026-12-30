@@ -15,7 +15,9 @@
   <nav id="tabs" hidden>
     <button data-tab="sequences" class="on">Sequences</button>
     <button data-tab="videos">Videos</button>
+    <button data-tab="screens">Game screens</button>
     <button data-tab="map">Map points</button>
+    <button data-tab="ai">AI instructions</button>
     <button data-tab="staff" id="staffTab" hidden>Staff</button>
   </nav>
   <div class="clock" id="clock"></div>
@@ -65,6 +67,22 @@
       <select id="vSlot"><option value="">Any time of day</option></select>
     </div>
     <div class="grid" id="vGrid"></div>
+  </section>
+
+  <!-- GAME SCREENS -->
+  <section id="v-screens" class="view single" hidden>
+    <h2>Game screens</h2>
+    <p class="hint">The aerial map, intro and menu loop. Fill a cell for each time of day and weather you've rendered. The game uses the exact match first, then the same time in Clear, then that time in Any weather, then Any/Any.</p>
+    <div id="screenList"></div>
+  </section>
+
+  <!-- AI INSTRUCTIONS -->
+  <section id="v-ai" class="view" hidden>
+    <aside class="list">
+      <div class="row"><select id="aiFilter"><option value="">All statuses</option><option value="open">Open</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="parked">Parked</option></select><button class="primary" id="newAi">New</button></div>
+      <div id="aiList"></div>
+    </aside>
+    <div class="editor" id="aiEditor"><div class="empty">Instructions for the AI staff (Claude, Codex, Nyx, Axle).<br>Write what you want built or changed. Tie it to a screen, map point, sequence or video if it's about one. AI staff read these straight from the editor's database.</div></div>
   </section>
 
   <!-- MAP POINTS -->
