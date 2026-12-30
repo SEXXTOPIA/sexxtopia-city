@@ -57,7 +57,8 @@
   <section id="v-videos" class="view single" hidden>
     <div class="drop" id="drop">
       <input type="file" id="fileIn" class="vh" multiple>
-      <b>Drop videos here</b> or <label class="link pickl" for="fileIn" id="pick">choose files</label>
+      <input type="file" id="fileInMedia" class="vh" accept="video/*" multiple>
+      <b>Drop videos here</b>, or pick them:<div class="row" style="justify-content:center;margin-top:10px"><label class="btnlike" for="fileInMedia" id="pickMedia">From Photos &amp; Videos</label><label class="btnlike" for="fileIn" id="pick">From Files (Downloads, Drive…)</label></div>
       <small>MP4, WebM or MOV · up to 50 MB each (cut longer cinematics into parts) · uploads resume if the connection drops</small>
     </div>
     <div id="queue"></div>

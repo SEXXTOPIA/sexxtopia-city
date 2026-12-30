@@ -113,7 +113,7 @@ async function signed(path) {
 
 /* =================== VIDEOS =================== */
 // The picker opens natively from its <label>; tablets block script-triggered pickers on hidden inputs.
-$("fileIn").addEventListener("change", e => { const files = [...e.target.files]; e.target.value = ""; addFiles(files); });
+for (const id of ["fileIn", "fileInMedia"]) $(id).addEventListener("change", e => { const files = [...e.target.files]; e.target.value = ""; if (files.length) { toast(`Adding ${files.length} file${files.length === 1 ? "" : "s"}…`); addFiles(files); } });
 const drop = $("drop");
 ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
 ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
