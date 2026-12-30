@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sexxtopia City Editor</title>
+<title>next4rcade</title>
 <meta name="robots" content="noindex,nofollow">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -11,10 +11,10 @@
 </head>
 <body>
 <header id="top">
-  <div class="brand"><span class="mark">S</span><div><b>Sexxtopia City</b><small>Game Editor</small></div></div>
+  <div class="brand"><span class="mark">4</span><div><b>next4rcade</b><select id="projSel" class="projsel" aria-label="Project" hidden></select></div></div>
   <nav id="tabs" hidden>
     <button data-tab="sequences" class="on">Sequences</button>
-    <button data-tab="videos">Videos</button>
+    <button data-tab="videos">Media</button>
     <button data-tab="studio">Cut &amp; merge</button>
     <button data-tab="screens">Game screens</button>
     <button data-tab="map">Map points</button>
@@ -58,15 +58,17 @@
     <div class="drop" id="drop">
       <input type="file" id="fileIn" class="vh" multiple>
       <input type="file" id="fileInMedia" class="vh" accept="video/*" multiple>
-      <b>Drop videos here</b>, or pick them:<div class="row" style="justify-content:center;margin-top:10px"><label class="btnlike" for="fileInMedia" id="pickMedia">From Photos &amp; Videos</label><label class="btnlike" for="fileIn" id="pick">From Files (Downloads, Drive…)</label></div>
-      <small>MP4, WebM or MOV · up to 50 MB each (cut longer cinematics into parts) · uploads resume if the connection drops</small>
+      <input type="file" id="fileInAudio" class="vh" accept="audio/*" multiple>
+      <b>Drop videos or audio here</b>, or pick them:<div class="row" style="justify-content:center;margin-top:10px"><label class="btnlike" for="fileInMedia" id="pickMedia">From Photos &amp; Videos</label><label class="btnlike" for="fileInAudio" id="pickAudio">Audio</label><label class="btnlike" for="fileIn" id="pick">From Files (Downloads, Drive…)</label></div>
+      <small>Video: MP4, WebM, MOV · Audio: WAV, MP3, OGG, M4A · up to 50 MB each (bigger videos can be auto-split) · uploads resume if the connection drops</small>
     </div>
     <div id="queue"></div>
     <div class="filters">
       <input id="vSearch" placeholder="Search title or tag">
       <select id="vRegion"><option value="">All regions</option></select>
       <select id="vPoint"><option value="">All map points</option></select>
-      <select id="vSlot"><option value="">Any time of day</option></select>
+      <select id="vSlot" class="f-slot"><option value="">Any time of day</option></select>
+      <select id="vKind"><option value="">Video and audio</option><option value="video">Video only</option><option value="audio">Audio only</option></select>
     </div>
     <div class="grid" id="vGrid"></div>
   </section>
@@ -115,7 +117,7 @@
   <!-- GAME SCREENS -->
   <section id="v-screens" class="view single" hidden>
     <h2>Game screens</h2>
-    <p class="hint">The aerial map, intro and menu loop. Fill a cell for each time of day and weather you've rendered. The game uses the exact match first, then the same time in Clear, then that time in Any weather, then Any/Any.</p>
+    <p class="hint">Intro, soundtrack, menu and map screens.<span class="f-slot"> Fill a cell for each time of day and weather you've rendered. The game uses the exact match first, then the same time in Clear, then that time in Any weather, then Any/Any.</span></p>
     <div id="screenList"></div>
   </section>
 

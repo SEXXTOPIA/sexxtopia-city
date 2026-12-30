@@ -1,4 +1,8 @@
-# Sexxtopia City Game Editor
+# next4rcade (game editor)
+
+NextBoxIT's game editor. Projects: **Sexxtopia City** (first), **Dpiz/KDot movie game**; more can be added from the project menu. Every editor table row carries `project_id` (`city_ed_projects`). Per-project settings turn time-of-day and weather on or off.
+
+## Original notes (Sexxtopia City)
 
 Staff tool at **editor.sexxtopia.city** for building Sexxtopia City's video-driven scenes.
 

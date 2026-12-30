@@ -129,3 +129,9 @@ button:disabled{opacity:.4;cursor:default}
 .pickl{cursor:pointer;display:inline-block;padding:10px 4px;font-weight:600}
 .btnlike{display:inline-flex;align-items:center;cursor:pointer;border:1px solid var(--line);background:var(--panel2);border-radius:8px;padding:9px 14px;min-height:42px}
 .vh:focus-visible + *, label:focus-within{outline:2px solid var(--teal);outline-offset:2px}
+
+/* next4rcade: project switcher, per-project feature toggles, sound steps */
+.projsel{min-height:30px;padding:2px 8px;font-size:13px;background:transparent;border-color:var(--line);color:var(--teal);margin-top:2px;max-width:220px}
+.no-slots .f-slot,.no-weather .f-weather{display:none!important}
+.step.snd{border-left:3px solid var(--amber)}
+.no-slots #clock{display:none}
