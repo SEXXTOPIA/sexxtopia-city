@@ -64,18 +64,19 @@ async function boot() {
   $("tabs").hidden = false; $("staffTab").hidden = !me.owner;
   await loadAll();
   const want = location.hash.slice(1);
-  tab(["sequences", "videos", "screens", "map", "ai", "staff"].includes(want) && (want !== "staff" || me.owner) ? want : "sequences");
+  tab(["sequences", "videos", "studio", "screens", "map", "ai", "staff"].includes(want) && (want !== "staff" || me.owner) ? want : "sequences");
 }
 function show(which) {
   ["login", "denied"].forEach(id => $(id).hidden = id !== which);
   document.querySelectorAll(".view").forEach(v => v.hidden = true);
 }
 function tab(name) {
+  if (name !== "studio") studio.leave();
   show(null);
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
   $("v-" + name).hidden = false;
   history.replaceState(null, "", "#" + name);
-  ({ sequences: renderSeqList, videos: renderVideos, screens: renderScreens, map: renderPoints, ai: renderAiList, staff: renderStaff })[name]();
+  ({ sequences: renderSeqList, videos: renderVideos, studio: () => studio.open(), screens: renderScreens, map: renderPoints, ai: renderAiList, staff: renderStaff })[name]();
 }
 $("tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (!b) return; if (S.dirty && !confirmLeave()) return; tab(b.dataset.tab); });
 function confirmLeave() { return window.confirm ? confirm("You have unsaved changes to this sequence. Leave anyway?") : true; }
@@ -217,7 +218,7 @@ function renderVideos() {
         <small>${esc(pointName(v.map_point_id))}</small><br>
         <span class="chip t">${esc(label(SLOTS, v.time_slot))}</span><span class="chip">${esc(label(WEATHER, v.weather))}</span><span class="chip">${fmtDur(v.duration_s)}</span>
         ${v.tags.map(t => `<span class="chip p">${esc(t)}</span>`).join("")}
-        <div class="row" style="margin-top:8px"><button class="small" data-edit>Edit</button>${canEdit() ? `<button class="small danger" data-del>Delete</button>` : ""}</div>
+        <div class="row" style="margin-top:8px"><button class="small" data-edit>Edit</button><button class="small" data-cut>Cut / merge</button>${canEdit() ? `<button class="small danger" data-del>Delete</button>` : ""}</div>
       </div>
     </div>`).join("") : `<div class="empty">No videos yet${q || r || pt || sl ? " match these filters" : ". Drop some in above"}.</div>`;
 }
@@ -227,6 +228,7 @@ $("vGrid").addEventListener("click", async e => {
   const v = videoById(card.dataset.v);
   if (e.target.closest("[data-play]")) previewVideo(v);
   if (e.target.dataset.edit != null) editVideo(v);
+  if (e.target.dataset.cut != null) { tab("studio"); studio.addVideo(v.id); }
   if (e.target.dataset.del != null) {
     const used = await sb.from("city_ed_steps").select("sequence_id", { count: "exact", head: true }).eq("video_id", v.id);
     if (!confirm(`Delete "${v.title}"?${used.count ? ` It's used in ${used.count} sequence step(s); those steps will be left empty.` : ""}`)) return;
@@ -269,7 +271,7 @@ $("newSeq").addEventListener("click", () => {
   if (!canEdit()) return toast("Your account can view but not edit.");
   if (S.dirty && !confirmLeave()) return;
   S.cur = { id: null, name: "New sequence", description: "", trigger_event: "arrive", map_point_id: "", time_slot: "any", weather: "any", priority: 0, once_per_player: false, is_active: false };
-  S.steps = []; S.dirty = true; renderSeqList(); renderSeqEditor();
+  S.steps = []; S.dirty = true; seqHistory.clear(); renderSeqList(); renderSeqEditor();
 });
 function renderSeqList() {
   const q = $("seqSearch").value.toLowerCase();
@@ -284,7 +286,7 @@ $("seqList").addEventListener("click", async e => {
   const s = S.seqs.find(x => x.id === it.dataset.s);
   const { data, error } = await sb.from("city_ed_steps").select("*").eq("sequence_id", s.id).order("position");
   if (error) return fail(error);
-  S.cur = { ...s, map_point_id: s.map_point_id || "" }; S.steps = data.map(st => ({ ...st })); S.dirty = false;
+  S.cur = { ...s, map_point_id: s.map_point_id || "" }; S.steps = data.map(st => ({ ...st })); S.dirty = false; seqHistory.clear();
   renderSeqList(); renderSeqEditor();
 });
 
@@ -299,7 +301,7 @@ function renderSeqEditor() {
   const s = S.cur, ro = canEdit() ? "" : " disabled";
   if (!s) { $("seqEditor").innerHTML = `<div class="empty">Pick a sequence on the left, or make a new one.</div>`; return; }
   $("seqEditor").innerHTML = `
-    <div class="row between"><h2>${esc(s.name)}</h2><span class="chip ${s.is_active ? "t" : "a"}">${s.is_active ? "Live in game" : "Draft"}</span></div>
+    <div class="row between"><h2>${esc(s.name)}</h2><div class="row">${canEdit() ? `<button id="seqUndo" title="Ctrl+Z">↶ Undo</button><button id="seqRedo" title="Ctrl+Shift+Z">Redo ↷</button>` : ""}<span class="chip ${s.is_active ? "t" : "a"}">${s.is_active ? "Live in game" : "Draft"}</span></div></div>
     <div class="fields">
       <label>Name<input data-f="name" value="${esc(s.name)}"${ro}></label>
       <label>When a player…<select data-f="trigger_event"${ro}>${opts(TRIGGERS, s.trigger_event)}</select></label>
@@ -322,6 +324,7 @@ function renderSeqEditor() {
       <button id="seqPrev"${S.steps.length ? "" : " disabled"}>Preview</button>
       ${canEdit() ? `<button class="primary" id="seqSave">${S.dirty ? "Save changes" : "Saved"}</button>` : ""}
     </div>`;
+  syncSeqHistory();
 }
 function renderStep(st, i) {
   const n = S.steps.length, ro = canEdit() ? "" : " disabled";
@@ -345,9 +348,23 @@ function renderStep(st, i) {
   </div></div>`;
 }
 function dirty() { S.dirty = true; const b = $("seqSave"); if (b) b.textContent = "Save changes"; }
+const SEQ_FIELDS = ["name", "description", "trigger_event", "map_point_id", "time_slot", "weather", "priority", "once_per_player", "is_active"];
+const seqHistory = window.makeHistory({
+  read: () => ({ cur: Object.fromEntries(SEQ_FIELDS.map(k => [k, S.cur?.[k]])), steps: S.steps }),
+  write: snap => { Object.assign(S.cur, snap.cur); S.steps = snap.steps; S.dirty = true; renderSeqList(); renderSeqEditor(); },
+  onChange: () => syncSeqHistory()
+});
+function syncSeqHistory() {
+  const u = $("seqUndo"), r = $("seqRedo"); if (!u || !r) return;
+  u.disabled = !seqHistory.undos; r.disabled = !seqHistory.redos;
+  u.textContent = `↶ Undo${seqHistory.undos ? ` (${seqHistory.undos})` : ""}`;
+  r.textContent = `Redo ↷${seqHistory.redos ? ` (${seqHistory.redos})` : ""}`;
+}
+const fieldKey = t => [t.dataset.f, t.dataset.k, t.dataset.mk, t.dataset.ck, t.closest("[data-st]")?.dataset.st, t.closest("[data-m]")?.dataset.m, t.closest("[data-c]")?.dataset.c].join("|");
 
 $("seqEditor").addEventListener("input", e => {
   const t = e.target, f = t.dataset.f;
+  if (f || t.closest("[data-st]")) seqHistory.record(t.type === "checkbox" || t.tagName === "SELECT" ? null : fieldKey(t));
   if (f) { S.cur[f] = t.type === "checkbox" ? t.checked : t.type === "number" ? +t.value : t.value; dirty(); if (t.tagName === "SELECT" || t.type === "checkbox") { renderSeqEditor(); } return; }
   const stEl = t.closest("[data-st]"); if (!stEl) return;
   const st = S.steps.find(x => x.id === stEl.dataset.st);
@@ -358,19 +375,22 @@ $("seqEditor").addEventListener("input", e => {
 });
 $("seqEditor").addEventListener("click", async e => {
   const t = e.target;
-  if (t.dataset.add) { S.steps.push(t.dataset.add === "video" ? { id: uid(), step_type: "video", video_id: null, loop: false, markers: [], choices: [], wait_for: "end" } : { id: uid(), step_type: "dialogue", speaker: "", line: "", choices: [], markers: [], wait_for: "tap" }); dirty(); renderSeqEditor(); return; }
+  if (t.id === "seqUndo") return seqHistory.undo();
+  if (t.id === "seqRedo") return seqHistory.redo();
+  if (t.dataset.add) { seqHistory.record(); S.steps.push(t.dataset.add === "video" ? { id: uid(), step_type: "video", video_id: null, loop: false, markers: [], choices: [], wait_for: "end" } : { id: uid(), step_type: "dialogue", speaker: "", line: "", choices: [], markers: [], wait_for: "tap" }); dirty(); renderSeqEditor(); return; }
   if (t.id === "seqSave") return saveSeq();
   if (t.id === "seqDel") return delSeq();
   if (t.id === "seqPrev") return playSeq();
   const stEl = t.closest("[data-st]"); if (!stEl) return;
   const i = S.steps.findIndex(x => x.id === stEl.dataset.st), st = S.steps[i];
+  if (["mv", "rmstep", "addm", "rmm", "addc", "rmc"].every(k => t.dataset[k] == null)) return;
+  seqHistory.record();
   if (t.dataset.mv) { const j = i + +t.dataset.mv; [S.steps[i], S.steps[j]] = [S.steps[j], S.steps[i]]; }
   else if (t.dataset.rmstep != null) { S.steps.splice(i, 1); S.steps.forEach(x => (x.choices || []).forEach(c => { if (c.goto === st.id) c.goto = null; })); }
   else if (t.dataset.addm != null) st.markers = [...(st.markers || []), { at: 0, speaker: "", text: "" }];
   else if (t.dataset.rmm != null) st.markers.splice(+t.closest("[data-m]").dataset.m, 1);
   else if (t.dataset.addc != null) st.choices = [...(st.choices || []), { label: "", goto: null }];
   else if (t.dataset.rmc != null) st.choices.splice(+t.closest("[data-c]").dataset.c, 1);
-  else return;
   dirty(); renderSeqEditor();
 });
 
@@ -414,7 +434,7 @@ async function delSeq() {
   if (!confirm(`Delete the sequence "${S.cur.name}"? Its steps go with it. The videos stay in the library.`)) return;
   const { error } = await sb.from("city_ed_sequences").delete().eq("id", S.cur.id);
   if (error) return fail(error);
-  S.seqs = S.seqs.filter(x => x.id !== S.cur.id); S.cur = null; S.steps = []; S.dirty = false; renderSeqList(); renderSeqEditor(); toast("Deleted");
+  S.seqs = S.seqs.filter(x => x.id !== S.cur.id); S.cur = null; S.steps = []; S.dirty = false; seqHistory.clear(); renderSeqList(); renderSeqEditor(); toast("Deleted");
 }
 
 /* ---------- Sequence preview: plays steps in order like the game will ---------- */
@@ -645,6 +665,35 @@ async function saveAi() {
   S.aiCur = { ...data }; renderAiList(); renderAiEditor(); toast("Saved");
 }
 
-window.addEventListener("beforeunload", e => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
+/* =================== CUT & MERGE =================== */
+async function addToLibrary(out, title, from, notes, onPct) {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) throw new Error("Signed out. Sign in again.");
+  const safe = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "clip";
+  const path = `videos/${from?.map_point_id || "unsorted"}/${Date.now()}-${safe}.${out.ext}`;
+  await tusUpload(new File([out.blob], `${safe}.${out.ext}`, { type: out.mime }), path, session.access_token, onPct);
+  const row = { title, storage_path: path, mime: out.mime, size_bytes: out.blob.size, duration_s: out.duration, map_point_id: from?.map_point_id || null, region: from?.region || null, time_slot: from?.time_slot || "any", weather: from?.weather || "any", tags: from?.tags || [], notes };
+  const { data, error } = await sb.from("city_ed_videos").insert(row).select().single();
+  if (error) { await sb.storage.from(C.bucket).remove([path]); throw error; }
+  S.videos.unshift(data);
+}
+const studio = window.makeStudio({ $, esc, toast, fail, uid, fmtDur, fmtSize, signed, videoById, canEdit, addToLibrary, maxBytes: MAX_BYTES, videos: () => S.videos });
+
+/* ---------- Keyboard: Ctrl/Cmd+Z undo, Ctrl+Shift+Z or Ctrl+Y redo ---------- */
+document.addEventListener("keydown", e => {
+  if (!$("modal").hidden) return;
+  const inStudio = !$("v-studio").hidden, inSeq = !$("v-sequences").hidden && !!S.cur;
+  if (!inStudio && !inSeq) return;
+  const typing = e.target.matches?.("input:not([type=range]):not([type=checkbox]), textarea, select");
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && (k === "z" || k === "y")) {
+    if (typing) return; // inside a text box the browser's own undo applies
+    e.preventDefault();
+    const h = inStudio ? studio.history : seqHistory;
+    k === "y" || e.shiftKey ? h.redo() : h.undo();
+  } else if (inStudio && !typing) studio.key(e);
+});
+
+window.addEventListener("beforeunload", e => { if (S.dirty || studio.dirty) { e.preventDefault(); e.returnValue = ""; } });
 boot().catch(fail);
 }

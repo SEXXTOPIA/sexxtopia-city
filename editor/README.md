@@ -3,6 +3,8 @@
 Staff tool at **editor.sexxtopia.city** for building Sexxtopia City's video-driven scenes.
 
 - **Videos:** upload (resumable, up to 50 MB: the Supabase free-plan cap; long cinematics go in as consecutive parts), tagged with map point, region, time of day (Dawn, Morning, Noon, Afternoon, Dusk, Night or any) and weather.
+- **Cut & merge:** split, trim, reorder and join library videos or local files; save as one new video or one per clip. Originals are never changed. Encodes in the browser (Mediabunny, WebCodecs); output is sized under 50 MB.
+- **Undo/redo:** 25 levels in Cut & merge and in Sequences (Ctrl+Z / Ctrl+Shift+Z). Deletes in the library and on other tabs are not covered.
 - **Sequences:** what plays, in order, when a cue fires: *when a player arrives at / leaves / interacts with map point X, during time slot Y, in weather Z*. Steps are videos (with timed dialogue points, optional loop) or dialogue (speaker, line, choices that jump to steps).
 - **Map points:** the cue variables (`sx-03.lobby`, `sx-11` …), grouped by region.
 - **Staff:** owner adds editors or viewers by account email.

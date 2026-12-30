@@ -105,3 +105,21 @@ code{font-size:12px;color:var(--teal);overflow-wrap:anywhere}
 .scard .kind{float:right}
 .parts{display:grid;gap:8px;margin-top:10px}
 @media(max-width:700px){.matrix{grid-template-columns:70px repeat(5,minmax(0,1fr))}.cell{min-height:48px;font-size:11px}}
+
+/* Cut & merge */
+.st-stage{max-width:960px;margin:14px auto 0;border:1px solid var(--line);box-shadow:0 0 60px rgba(255,46,136,.14)}
+.st-transport{margin:12px 0}.st-transport output{font:600 18px "Chakra Petch";color:var(--teal);min-width:190px}
+.st-transport input{flex:1;min-width:200px;accent-color:var(--pink);padding:0;background:transparent;border:0}
+.timeline{position:relative;background:#0b0d14;border:1px solid var(--line);border-radius:14px;padding:8px;min-height:100px}
+.timeline .empty{padding:28px}
+.track{display:flex;gap:3px}
+.clip{display:grid;align-content:space-between;justify-items:start;text-align:left;height:84px;padding:7px 9px;overflow:hidden;background:linear-gradient(160deg,#2a1330,#0c2630);border:2px solid #3a4060}
+.clip b{font:700 20px "Chakra Petch";color:var(--teal);line-height:1}
+.clip span,.clip small{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.clip small{color:var(--ink);opacity:.8}
+.clip.on{border-color:var(--pink);box-shadow:0 0 18px rgba(255,46,136,.55);background:linear-gradient(160deg,#5a1140,#0f3a44)}
+.playhead{position:absolute;top:2px;bottom:2px;width:3px;margin-left:-1px;background:var(--amber);box-shadow:0 0 10px var(--amber);pointer-events:none}
+.st-tools{margin:12px 0}
+.st-trim{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.st-trim label{max-width:260px}
+.st-save{margin-top:16px;display:grid;gap:10px}.st-save p{margin:0}
+button:disabled{opacity:.4;cursor:default}
+.timeline .rail{position:relative}
