@@ -15,6 +15,7 @@
   <nav id="tabs" hidden>
     <button data-tab="sequences" class="on">Sequences</button>
     <button data-tab="videos">Videos</button>
+    <button data-tab="studio">Cut &amp; merge</button>
     <button data-tab="screens">Game screens</button>
     <button data-tab="map">Map points</button>
     <button data-tab="ai">AI instructions</button>
@@ -69,6 +70,47 @@
     <div class="grid" id="vGrid"></div>
   </section>
 
+  <!-- CUT & MERGE -->
+  <section id="v-studio" class="view single" hidden>
+    <div class="row between">
+      <h2>Cut &amp; merge</h2>
+      <div class="row"><button id="stUndo" title="Ctrl+Z">↶ Undo</button><button id="stRedo" title="Ctrl+Shift+Z">Redo ↷</button></div>
+    </div>
+    <p class="hint">Add videos, split them, delete what you don't want, put the rest in order, then save. Originals are never changed.</p>
+    <div class="row">
+      <select id="stPick" aria-label="Add a video from the library" style="max-width:380px"></select>
+      <button id="stFileBtn">Add a file from this computer</button>
+      <input type="file" id="stFile" accept="video/mp4,video/webm,video/quicktime" multiple hidden>
+    </div>
+    <div class="stage st-stage"><video id="stVideo" playsinline preload="auto"></video></div>
+    <div class="row st-transport">
+      <button id="stPlay" class="primary">▶ Play</button>
+      <output id="stTime">0:00.00 / 0:00.00</output>
+      <input type="range" id="stScrub" min="0" max="0" step="0.01" value="0" aria-label="Playhead">
+    </div>
+    <div class="timeline"><div class="rail"><div id="stTrack" class="track"></div><i id="stHead" class="playhead" hidden></i></div><div id="stEmpty" class="empty">The timeline is empty. Add a video above.</div></div>
+    <div class="row st-tools">
+      <button id="stSplit">✂ Split at playhead [S]</button>
+      <button id="stDel" class="danger">Delete clip [Del]</button>
+      <button id="stDup">Duplicate</button>
+      <button id="stLeft">← Move earlier</button>
+      <button id="stRight">Move later →</button>
+      <button id="stClear" class="ghost">Clear timeline</button>
+    </div>
+    <div class="st-trim" id="stTrim"></div>
+    <div class="panel st-save">
+      <label>Title of the new video<input id="stTitle" placeholder="e.g. Arrival platform, full take"></label>
+      <div class="row">
+        <button id="stMerge" class="primary">Save as one video</button>
+        <button id="stParts">Save each clip separately</button>
+        <button id="stCancel" class="ghost" hidden>Cancel</button>
+      </div>
+      <div class="prog"><i id="stProg"></i></div>
+      <p id="stStatus" role="status" aria-live="polite"></p>
+      <p class="hint">Saving re-encodes the video in this browser, so keep the tab open. Chrome or Edge recommended. Files are sized to stay under 50 MB.</p>
+    </div>
+  </section>
+
   <!-- GAME SCREENS -->
   <section id="v-screens" class="view single" hidden>
     <h2>Game screens</h2>
@@ -111,7 +153,10 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tus-js-client@4.1.0/dist/tus.min.js"></script>
+<script src="vendor/mediabunny-1.66.8.min.js"></script>
 <script src="config.js"></script>
+<script src="history.js"></script>
+<script src="studio.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
