@@ -112,7 +112,7 @@ async function signed(path) {
 }
 
 /* =================== VIDEOS =================== */
-$("pick").addEventListener("click", () => $("fileIn").click());
+// The picker opens natively from its <label>; tablets block script-triggered pickers on hidden inputs.
 $("fileIn").addEventListener("change", e => { addFiles(e.target.files); e.target.value = ""; });
 const drop = $("drop");
 ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));

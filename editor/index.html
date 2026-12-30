@@ -56,8 +56,8 @@
   <!-- VIDEOS -->
   <section id="v-videos" class="view single" hidden>
     <div class="drop" id="drop">
-      <input type="file" id="fileIn" multiple hidden>
-      <b>Drop videos here</b> or <button class="link" id="pick">choose files</button>
+      <input type="file" id="fileIn" class="vh" multiple>
+      <b>Drop videos here</b> or <label class="link pickl" for="fileIn" id="pick">choose files</label>
       <small>MP4, WebM or MOV · up to 50 MB each (cut longer cinematics into parts) · uploads resume if the connection drops</small>
     </div>
     <div id="queue"></div>
@@ -79,8 +79,8 @@
     <p class="hint">Add videos, split them, delete what you don't want, put the rest in order, then save. Originals are never changed.</p>
     <div class="row">
       <select id="stPick" aria-label="Add a video from the library" style="max-width:380px"></select>
-      <button id="stFileBtn">Add a file from this computer</button>
-      <input type="file" id="stFile" multiple hidden>
+      <label class="btnlike" for="stFile" id="stFileBtn">Add a file from this device</label>
+      <input type="file" id="stFile" class="vh" multiple>
     </div>
     <div class="stage st-stage"><video id="stVideo" playsinline preload="auto"></video></div>
     <div class="row st-transport">
