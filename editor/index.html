@@ -56,7 +56,7 @@
   <!-- VIDEOS -->
   <section id="v-videos" class="view single" hidden>
     <div class="drop" id="drop">
-      <input type="file" id="fileIn" accept="video/mp4,video/webm,video/quicktime" multiple hidden>
+      <input type="file" id="fileIn" multiple hidden>
       <b>Drop videos here</b> or <button class="link" id="pick">choose files</button>
       <small>MP4, WebM or MOV · up to 50 MB each (cut longer cinematics into parts) · uploads resume if the connection drops</small>
     </div>
@@ -80,7 +80,7 @@
     <div class="row">
       <select id="stPick" aria-label="Add a video from the library" style="max-width:380px"></select>
       <button id="stFileBtn">Add a file from this computer</button>
-      <input type="file" id="stFile" accept="video/mp4,video/webm,video/quicktime" multiple hidden>
+      <input type="file" id="stFile" multiple hidden>
     </div>
     <div class="stage st-stage"><video id="stVideo" playsinline preload="auto"></video></div>
     <div class="row st-transport">

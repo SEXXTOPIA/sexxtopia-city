@@ -10,6 +10,9 @@ const SLOTS = [["any","Any time"],["dawn","Dawn 5–7"],["morning","Morning 7–
 const WEATHER = [["any","Any weather"],["clear","Clear"],["rain","Rain"],["thunder","Thunder"],["snow","Snow"]];
 const TRIGGERS = [["arrive","arrives at"],["leave","leaves"],["interact","interacts with"],["enter_region","enters the region of"],["manual","is sent by game code to"]];
 const KINDS = ["district","location","building","floor","room","route"];
+// No accept= on file inputs: on phones it forces the Photos picker. Check the type here instead.
+const EXT_MIME = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
+const mimeOf = f => (f.type && f.type !== "application/octet-stream" ? f.type : EXT_MIME[(f.name.split(".").pop() || "").toLowerCase()] || f.type || "");
 const MAX_BYTES = 50 * 1024 * 1024; // Supabase free-plan upload cap
 const label = (list, v) => (list.find(x => x[0] === v) || [v, v])[1];
 
@@ -131,7 +134,7 @@ function guessWeather(name) { const n = name.toLowerCase(); return (WEATHER.find
 async function addFiles(files) {
   if (!canEdit()) return toast("Your account can view but not upload.");
   for (const f of files) {
-    if (!/^video\/(mp4|webm|quicktime)$/.test(f.type)) { toast(`${f.name}: not an MP4, WebM or MOV`); continue; }
+    if (!/^video\/(mp4|webm|quicktime)$/.test(mimeOf(f))) { toast(`${f.name}: not an MP4, WebM or MOV`); continue; }
     if (f.size > MAX_BYTES) { toast(`${f.name} is ${fmtSize(f.size)}. The limit is 50 MB: export a smaller version or cut it into parts and add them as consecutive video steps.`, 7000); continue; }
     S.queue.push({ id: uid(), file: f, title: f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "), point: "", slot: guessSlot(f.name), weather: guessWeather(f.name), tags: "", pct: 0, state: "ready", duration: await probeDuration(f) });
   }
@@ -172,7 +175,7 @@ async function uploadAll() {
       setQ(it, { state: "uploading…" });
       await tusUpload(it.file, path, session.access_token, pct => setQ(it, { pct }));
       const p = S.points.find(x => x.id === it.point);
-      const row = { title: it.title.trim(), storage_path: path, mime: it.file.type, size_bytes: it.file.size, duration_s: it.duration, map_point_id: it.point || null, region: p?.region || null, time_slot: it.slot, weather: it.weather, tags: it.tags.split(",").map(t => t.trim()).filter(Boolean) };
+      const row = { title: it.title.trim(), storage_path: path, mime: mimeOf(it.file), size_bytes: it.file.size, duration_s: it.duration, map_point_id: it.point || null, region: p?.region || null, time_slot: it.slot, weather: it.weather, tags: it.tags.split(",").map(t => t.trim()).filter(Boolean) };
       const { data, error } = await sb.from("city_ed_videos").insert(row).select().single();
       if (error) { await sb.storage.from(C.bucket).remove([path]); throw error; }
       S.videos.unshift(data);
@@ -190,7 +193,7 @@ function tusUpload(file, objectName, token, onPct) {
       uploadDataDuringCreation: true,
       removeFingerprintOnSuccess: true,
       chunkSize: 6 * 1024 * 1024,
-      metadata: { bucketName: C.bucket, objectName, contentType: file.type, cacheControl: "3600" },
+      metadata: { bucketName: C.bucket, objectName, contentType: mimeOf(file), cacheControl: "3600" },
       onError: reject,
       onProgress: (a, b) => onPct(Math.round(a / b * 100)),
       onSuccess: resolve
@@ -611,7 +614,7 @@ async function openScreen(key, t, w, part) {
     <div class="stage" id="scrStage">${r ? "" : `<div class="empty" style="padding-top:18%">Nothing here yet</div>`}</div>
     <div class="fields"><label>Title<input id="scrTitle" value="${esc(r?.title || "")}"${ro}></label></div>
     <label>AI notes for this screen (how it should play, transitions, sound, anything the builders should know)<textarea id="scrNotes"${ro}>${esc(r?.ai_notes || "")}</textarea></label>
-    ${canEdit() ? `<div class="row" style="margin-top:10px"><input type="file" id="scrFile" accept="${accept}"></div><div class="prog" style="margin-top:8px"><i id="scrProg"></i></div>` : ""}
+    ${canEdit() ? `<div class="row" style="margin-top:10px"><input type="file" id="scrFile"></div><div class="prog" style="margin-top:8px"><i id="scrProg"></i></div>` : ""}
     <p class="err" id="scrErr"></p>
     ${canEdit() ? `<div class="bar">${r ? `<button class="danger" id="scrDel">Remove</button>` : ""}<button class="primary" id="scrSave">${r ? "Save" : "Upload"}</button></div>` : ""}`);
   if (r) {
@@ -627,14 +630,14 @@ async function openScreen(key, t, w, part) {
       let oldPath = null;
       if (f) {
         if (f.size > MAX_BYTES) throw new Error(`File is ${fmtSize(f.size)}; the limit is 50 MB.${d.kind === "video" ? " Cut it into parts." : ""}`);
-        if (!accept.split(",").includes(f.type)) throw new Error("Wrong file type for this screen.");
+        if (!accept.split(",").includes(mimeOf(f))) throw new Error("Wrong file type for this screen.");
         const { data: { session } } = await sb.auth.getSession();
         const safe = f.name.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
         const path = `screens/${key}/${t}_${w}_p${part}-${Date.now()}-${safe}`;
         btn.textContent = "Uploading…";
         await tusUpload(f, path, session.access_token, pct => $("scrProg").style.width = pct + "%");
         const [wd, ht] = d.kind === "image" ? await imageSize(f) : [null, null];
-        Object.assign(row, { storage_path: path, mime: f.type, size_bytes: f.size, duration_s: d.kind === "video" ? await probeDuration(f) : null, width: wd, height: ht });
+        Object.assign(row, { storage_path: path, mime: mimeOf(f), size_bytes: f.size, duration_s: d.kind === "video" ? await probeDuration(f) : null, width: wd, height: ht });
         oldPath = r?.storage_path || null;
       }
       const q = r ? sb.from("city_ed_screens").update(row).eq("id", r.id) : sb.from("city_ed_screens").insert(row);
