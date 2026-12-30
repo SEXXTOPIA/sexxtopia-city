@@ -2,7 +2,7 @@
 
 Staff tool at **editor.sexxtopia.city** for building Sexxtopia City's video-driven scenes.
 
-- **Videos:** upload (resumable, up to 500 MB), tagged with map point, region, time of day (Dawn, Morning, Noon, Afternoon, Dusk, Night or any) and weather.
+- **Videos:** upload (resumable, up to 50 MB: the Supabase free-plan cap; long cinematics go in as consecutive parts), tagged with map point, region, time of day (Dawn, Morning, Noon, Afternoon, Dusk, Night or any) and weather.
 - **Sequences:** what plays, in order, when a cue fires: *when a player arrives at / leaves / interacts with map point X, during time slot Y, in weather Z*. Steps are videos (with timed dialogue points, optional loop) or dialogue (speaker, line, choices that jump to steps).
 - **Map points:** the cue variables (`sx-03.lobby`, `sx-11` …), grouped by region.
 - **Staff:** owner adds editors or viewers by account email.
