@@ -1,0 +1,16 @@
+# Sexxtopia City Game Editor
+
+Staff tool at **editor.sexxtopia.city** for building Sexxtopia City's video-driven scenes.
+
+- **Videos:** upload (resumable, up to 500 MB), tagged with map point, region, time of day (Dawn, Morning, Noon, Afternoon, Dusk, Night or any) and weather.
+- **Sequences:** what plays, in order, when a cue fires: *when a player arrives at / leaves / interacts with map point X, during time slot Y, in weather Z*. Steps are videos (with timed dialogue points, optional loop) or dialogue (speaker, line, choices that jump to steps).
+- **Map points:** the cue variables (`sx-03.lobby`, `sx-11` …), grouped by region.
+- **Staff:** owner adds editors or viewers by account email.
+
+## Data (Supabase PlexstormEvolved)
+Tables `city_ed_map_points`, `city_ed_videos`, `city_ed_sequences`, `city_ed_steps`, `city_ed_staff`. Private bucket `city-editor`. Row-level security: superadmins plus `city_ed_staff`. RPCs: `city_ed_me`, `city_ed_staff_list/add/remove`.
+
+The game runtime should pick the active sequence for (map point, trigger) where time_slot/weather match the current Eastern slot and weather (or `any`), highest priority first, and play steps by `position`.
+
+## Develop
+Static site, no build step. `config.js` holds the public Supabase URL and publishable key only. Never commit secrets.

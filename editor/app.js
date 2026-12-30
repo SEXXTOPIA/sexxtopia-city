@@ -1,0 +1,514 @@
+/* Sexxtopia City Game Editor
+ * Data lives in Supabase (PlexstormEvolved), tables city_ed_*; videos in the private "city-editor" bucket.
+ * Model: map points (cue variables) → sequences (trigger + time/weather filter) → ordered steps (video | dialogue).
+ */
+{
+const C = window.CITY_EDITOR;
+const sb = window.supabase.createClient(C.supabaseUrl, C.supabaseKey);
+
+const SLOTS = [["any","Any time"],["dawn","Dawn 5–7"],["morning","Morning 7–11"],["noon","Noon 11–2"],["afternoon","Afternoon 2–5"],["dusk","Dusk 5–8"],["night","Night 8–5"]];
+const WEATHER = [["any","Any weather"],["clear","Clear"],["rain","Rain"],["thunder","Thunder"],["snow","Snow"]];
+const TRIGGERS = [["arrive","arrives at"],["leave","leaves"],["interact","interacts with"],["enter_region","enters the region of"],["manual","is sent by game code to"]];
+const KINDS = ["district","location","building","floor","room","route"];
+const label = (list, v) => (list.find(x => x[0] === v) || [v, v])[1];
+
+const S = { me: null, points: [], videos: [], seqs: [], cur: null, steps: [], dirty: false, queue: [] };
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const opts = (list, sel) => list.map(([v, t]) => `<option value="${esc(v)}"${v === sel ? " selected" : ""}>${esc(t)}</option>`).join("");
+const uid = () => crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+const fmtSize = b => b == null ? "" : b > 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(1) + " MB";
+const fmtDur = s => s == null ? "" : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+const pointName = id => (S.points.find(p => p.id === id) || {}).name || id || "No map point";
+const videoById = id => S.videos.find(v => v.id === id);
+
+function toast(msg, ms = 2600) { const t = $("toast"); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, ms); }
+function fail(e) { console.error(e); toast("Error: " + (e?.message || e), 5000); }
+function modal(html) { $("sheet").innerHTML = html; $("modal").hidden = false; }
+function closeModal() { $("sheet").querySelectorAll("video").forEach(v => { v.pause(); v.removeAttribute("src"); v.load(); }); $("modal").hidden = true; $("sheet").innerHTML = ""; }
+$("modal").addEventListener("click", e => { if (e.target.id === "modal" || e.target.dataset.close != null) closeModal(); });
+
+/* ---------- City clock (Eastern, six fixed slots) ---------- */
+function citySlot(d = new Date()) {
+  const p = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", hour12: false }).formatToParts(d);
+  const h = +p.find(x => x.type === "hour").value % 24, m = p.find(x => x.type === "minute").value;
+  const slot = h >= 5 && h < 7 ? "dawn" : h >= 7 && h < 11 ? "morning" : h >= 11 && h < 14 ? "noon" : h >= 14 && h < 17 ? "afternoon" : h >= 17 && h < 20 ? "dusk" : "night";
+  return { slot, text: `${String(h).padStart(2, "0")}:${m} ET` };
+}
+function tick() { const c = citySlot(); $("clock").textContent = `City time · ${label(SLOTS, c.slot).split(" ")[0]} · ${c.text}`; }
+tick(); setInterval(tick, 30000);
+
+/* ---------- Auth ---------- */
+$("loginForm").addEventListener("submit", async e => {
+  e.preventDefault(); $("loginErr").textContent = "";
+  const { error } = await sb.auth.signInWithPassword({ email: $("email").value.trim(), password: $("password").value });
+  if (error) $("loginErr").textContent = error.message; else boot();
+});
+$("signOut").addEventListener("click", async () => { await sb.auth.signOut(); location.reload(); });
+
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { show("login"); return; }
+  const { data: me, error } = await sb.rpc("city_ed_me");
+  if (error) return fail(error);
+  S.me = me;
+  $("signOut").hidden = false;
+  if (!me.view) { show("denied"); return; }
+  $("tabs").hidden = false; $("staffTab").hidden = !me.owner;
+  await loadAll();
+  const want = location.hash.slice(1);
+  tab(["sequences", "videos", "map", "staff"].includes(want) && (want !== "staff" || me.owner) ? want : "sequences");
+}
+function show(which) {
+  ["login", "denied"].forEach(id => $(id).hidden = id !== which);
+  document.querySelectorAll(".view").forEach(v => v.hidden = true);
+}
+function tab(name) {
+  show(null);
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+  $("v-" + name).hidden = false;
+  history.replaceState(null, "", "#" + name);
+  ({ sequences: renderSeqList, videos: renderVideos, map: renderPoints, staff: renderStaff })[name]();
+}
+$("tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (!b) return; if (S.dirty && !confirmLeave()) return; tab(b.dataset.tab); });
+function confirmLeave() { return window.confirm ? confirm("You have unsaved changes to this sequence. Leave anyway?") : true; }
+
+async function loadAll() {
+  const [p, v, s] = await Promise.all([
+    sb.from("city_ed_map_points").select("*").order("sort_order").order("name"),
+    sb.from("city_ed_videos").select("*").order("created_at", { ascending: false }),
+    sb.from("city_ed_sequences").select("*").order("updated_at", { ascending: false })
+  ]);
+  for (const r of [p, v, s]) if (r.error) throw r.error;
+  S.points = p.data; S.videos = v.data; S.seqs = s.data;
+}
+const pointOpts = (sel, blank = "No map point") => `<option value="">${esc(blank)}</option>` +
+  [...new Set(S.points.map(p => p.region))].map(r => `<optgroup label="${esc(r)}">` +
+    S.points.filter(p => p.region === r).map(p => `<option value="${esc(p.id)}"${p.id === sel ? " selected" : ""}>${esc(p.name)}</option>`).join("") + `</optgroup>`).join("");
+const canEdit = () => !!S.me?.edit;
+
+/* ---------- Signed URLs (private bucket) ---------- */
+const urlCache = new Map();
+async function signed(path) {
+  const hit = urlCache.get(path);
+  if (hit && hit.exp > Date.now()) return hit.url;
+  const { data, error } = await sb.storage.from(C.bucket).createSignedUrl(path, 3600);
+  if (error) throw error;
+  urlCache.set(path, { url: data.signedUrl, exp: Date.now() + 50 * 60e3 });
+  return data.signedUrl;
+}
+
+/* =================== VIDEOS =================== */
+$("pick").addEventListener("click", () => $("fileIn").click());
+$("fileIn").addEventListener("change", e => { addFiles(e.target.files); e.target.value = ""; });
+const drop = $("drop");
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => addFiles(e.dataTransfer.files));
+
+function probeDuration(file) {
+  return new Promise(res => {
+    const v = document.createElement("video"); v.preload = "metadata";
+    const url = URL.createObjectURL(file);
+    v.onloadedmetadata = () => { res(isFinite(v.duration) ? v.duration : null); URL.revokeObjectURL(url); };
+    v.onerror = () => { res(null); URL.revokeObjectURL(url); };
+    v.src = url;
+  });
+}
+function guessSlot(name) { const n = name.toLowerCase(); return (SLOTS.find(([k]) => k !== "any" && n.includes(k)) || ["any"])[0]; }
+function guessWeather(name) { const n = name.toLowerCase(); return (WEATHER.find(([k]) => k !== "any" && n.includes(k)) || ["any"])[0]; }
+
+async function addFiles(files) {
+  if (!canEdit()) return toast("Your account can view but not upload.");
+  for (const f of files) {
+    if (!/^video\/(mp4|webm|quicktime)$/.test(f.type)) { toast(`${f.name}: not an MP4, WebM or MOV`); continue; }
+    if (f.size > 500 * 1024 * 1024) { toast(`${f.name}: over 500 MB`); continue; }
+    S.queue.push({ id: uid(), file: f, title: f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "), point: "", slot: guessSlot(f.name), weather: guessWeather(f.name), tags: "", pct: 0, state: "ready", duration: await probeDuration(f) });
+  }
+  renderQueue();
+}
+function renderQueue() {
+  const q = S.queue;
+  $("queue").innerHTML = !q.length ? "" : q.map(it => `
+    <div class="qitem" data-q="${it.id}">
+      <div class="row between"><b>${esc(it.file.name)}</b><small>${fmtSize(it.file.size)} · ${fmtDur(it.duration)}</small></div>
+      <div class="fields">
+        <label>Title<input data-k="title" value="${esc(it.title)}"></label>
+        <label>Map point<select data-k="point">${pointOpts(it.point)}</select></label>
+        <label>Time of day shown<select data-k="slot">${opts(SLOTS, it.slot)}</select></label>
+        <label>Weather shown<select data-k="weather">${opts(WEATHER, it.weather)}</select></label>
+        <label>Tags (comma separated)<input data-k="tags" value="${esc(it.tags)}" placeholder="idle, travel, kirstein"></label>
+      </div>
+      <div class="row between"><small>${esc(it.state)}</small>${it.state === "ready" || it.state.startsWith("failed") ? `<button class="small ghost" data-rm>Remove</button>` : ""}</div>
+      <div class="prog"><i style="width:${it.pct}%"></i></div>
+    </div>`).join("") + `<div class="bar"><button class="ghost" id="qClear">Clear finished</button><button class="primary" id="qGo">Upload all</button></div>`;
+}
+$("queue").addEventListener("input", e => { const box = e.target.closest("[data-q]"), k = e.target.dataset.k; if (!box || !k) return; const it = S.queue.find(x => x.id === box.dataset.q); it[k] = e.target.value; });
+$("queue").addEventListener("click", e => {
+  if (e.target.id === "qGo") uploadAll();
+  if (e.target.id === "qClear") { S.queue = S.queue.filter(x => x.state !== "done"); renderQueue(); }
+  if (e.target.dataset.rm != null) { const id = e.target.closest("[data-q]").dataset.q; S.queue = S.queue.filter(x => x.id !== id); renderQueue(); }
+});
+function setQ(it, patch) { Object.assign(it, patch); const box = document.querySelector(`[data-q="${it.id}"]`); if (box) { box.querySelector(".prog i").style.width = it.pct + "%"; box.querySelector(".row.between small").textContent = it.state; } }
+
+async function uploadAll() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return toast("Signed out. Sign in again.");
+  for (const it of S.queue.filter(x => x.state === "ready" || x.state.startsWith("failed"))) {
+    if (!it.title.trim()) { setQ(it, { state: "failed: needs a title" }); continue; }
+    const safe = it.file.name.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+    const path = `videos/${it.point || "unsorted"}/${Date.now()}-${safe}`;
+    try {
+      setQ(it, { state: "uploading…" });
+      await tusUpload(it.file, path, session.access_token, pct => setQ(it, { pct }));
+      const p = S.points.find(x => x.id === it.point);
+      const row = { title: it.title.trim(), storage_path: path, mime: it.file.type, size_bytes: it.file.size, duration_s: it.duration, map_point_id: it.point || null, region: p?.region || null, time_slot: it.slot, weather: it.weather, tags: it.tags.split(",").map(t => t.trim()).filter(Boolean) };
+      const { data, error } = await sb.from("city_ed_videos").insert(row).select().single();
+      if (error) { await sb.storage.from(C.bucket).remove([path]); throw error; }
+      S.videos.unshift(data);
+      setQ(it, { state: "done", pct: 100 });
+    } catch (e) { setQ(it, { state: "failed: " + (e.message || e) }); }
+  }
+  renderVideos();
+}
+function tusUpload(file, objectName, token, onPct) {
+  return new Promise((resolve, reject) => {
+    const up = new tus.Upload(file, {
+      endpoint: `${C.supabaseUrl}/storage/v1/upload/resumable`,
+      retryDelays: [0, 3000, 5000, 10000, 20000],
+      headers: { authorization: `Bearer ${token}`, apikey: C.supabaseKey, "x-upsert": "false" },
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      chunkSize: 6 * 1024 * 1024,
+      metadata: { bucketName: C.bucket, objectName, contentType: file.type, cacheControl: "3600" },
+      onError: reject,
+      onProgress: (a, b) => onPct(Math.round(a / b * 100)),
+      onSuccess: resolve
+    });
+    up.findPreviousUploads().then(prev => { if (prev.length) up.resumeFromPreviousUpload(prev[0]); up.start(); });
+  });
+}
+
+function fillVideoFilters() {
+  const regions = [...new Set(S.points.map(p => p.region))];
+  $("vRegion").innerHTML = `<option value="">All regions</option>` + regions.map(r => `<option>${esc(r)}</option>`).join("");
+  $("vPoint").innerHTML = pointOpts("", "All map points");
+  $("vSlot").innerHTML = `<option value="">Any time of day</option>` + opts(SLOTS.slice(1));
+}
+function renderVideos() {
+  if (!$("vRegion").options.length || $("vRegion").options.length < 2) fillVideoFilters();
+  const q = $("vSearch").value.toLowerCase(), r = $("vRegion").value, pt = $("vPoint").value, sl = $("vSlot").value;
+  const list = S.videos.filter(v => (!q || v.title.toLowerCase().includes(q) || v.tags.some(t => t.toLowerCase().includes(q)))
+    && (!r || v.region === r) && (!pt || v.map_point_id === pt) && (!sl || v.time_slot === sl));
+  $("vGrid").innerHTML = list.length ? list.map(v => `
+    <div class="card" data-v="${v.id}">
+      <div class="poster" data-play>▶ Preview</div>
+      <div class="body">
+        <b>${esc(v.title)}</b>
+        <small>${esc(pointName(v.map_point_id))}</small><br>
+        <span class="chip t">${esc(label(SLOTS, v.time_slot))}</span><span class="chip">${esc(label(WEATHER, v.weather))}</span><span class="chip">${fmtDur(v.duration_s)}</span>
+        ${v.tags.map(t => `<span class="chip p">${esc(t)}</span>`).join("")}
+        <div class="row" style="margin-top:8px"><button class="small" data-edit>Edit</button>${canEdit() ? `<button class="small danger" data-del>Delete</button>` : ""}</div>
+      </div>
+    </div>`).join("") : `<div class="empty">No videos yet${q || r || pt || sl ? " match these filters" : ". Drop some in above"}.</div>`;
+}
+["vSearch", "vRegion", "vPoint", "vSlot"].forEach(id => $(id).addEventListener("input", renderVideos));
+$("vGrid").addEventListener("click", async e => {
+  const card = e.target.closest("[data-v]"); if (!card) return;
+  const v = videoById(card.dataset.v);
+  if (e.target.closest("[data-play]")) previewVideo(v);
+  if (e.target.dataset.edit != null) editVideo(v);
+  if (e.target.dataset.del != null) {
+    const used = await sb.from("city_ed_steps").select("sequence_id", { count: "exact", head: true }).eq("video_id", v.id);
+    if (!confirm(`Delete "${v.title}"?${used.count ? ` It's used in ${used.count} sequence step(s); those steps will be left empty.` : ""}`)) return;
+    const { error } = await sb.from("city_ed_videos").delete().eq("id", v.id);
+    if (error) return fail(error);
+    await sb.storage.from(C.bucket).remove([v.storage_path]);
+    S.videos = S.videos.filter(x => x.id !== v.id); renderVideos(); toast("Deleted");
+  }
+});
+async function previewVideo(v) {
+  modal(`<div class="row between"><h3>${esc(v.title)}</h3><button class="small ghost" data-close>Close</button></div><div class="stage"><video controls playsinline autoplay></video></div>`);
+  try { $("sheet").querySelector("video").src = await signed(v.storage_path); } catch (e) { fail(e); }
+}
+function editVideo(v) {
+  const ro = canEdit() ? "" : " disabled";
+  modal(`<div class="row between"><h3>Edit video</h3><button class="small ghost" data-close>Close</button></div>
+    <div class="fields">
+      <label>Title<input id="evTitle" value="${esc(v.title)}"${ro}></label>
+      <label>Map point<select id="evPoint"${ro}>${pointOpts(v.map_point_id)}</select></label>
+      <label>Time of day shown<select id="evSlot"${ro}>${opts(SLOTS, v.time_slot)}</select></label>
+      <label>Weather shown<select id="evWeather"${ro}>${opts(WEATHER, v.weather)}</select></label>
+      <label>Tags<input id="evTags" value="${esc(v.tags.join(", "))}"${ro}></label>
+    </div>
+    <label>Notes<textarea id="evNotes"${ro}>${esc(v.notes || "")}</textarea></label>
+    <p class="hint"><code>${esc(v.storage_path)}</code> · ${fmtSize(v.size_bytes)} · ${fmtDur(v.duration_s)}</p>
+    ${canEdit() ? `<div class="bar"><button class="primary" id="evSave">Save</button></div>` : ""}`);
+  $("evSave")?.addEventListener("click", async () => {
+    const p = S.points.find(x => x.id === $("evPoint").value);
+    const patch = { title: $("evTitle").value.trim(), map_point_id: p?.id || null, region: p?.region || null, time_slot: $("evSlot").value, weather: $("evWeather").value, tags: $("evTags").value.split(",").map(t => t.trim()).filter(Boolean), notes: $("evNotes").value || null };
+    if (!patch.title) return toast("Title is required");
+    const { data, error } = await sb.from("city_ed_videos").update(patch).eq("id", v.id).select().single();
+    if (error) return fail(error);
+    Object.assign(v, data); closeModal(); renderVideos(); toast("Saved");
+  });
+}
+
+/* =================== SEQUENCES =================== */
+$("seqSearch").addEventListener("input", renderSeqList);
+$("newSeq").addEventListener("click", () => {
+  if (!canEdit()) return toast("Your account can view but not edit.");
+  if (S.dirty && !confirmLeave()) return;
+  S.cur = { id: null, name: "New sequence", description: "", trigger_event: "arrive", map_point_id: "", time_slot: "any", weather: "any", priority: 0, once_per_player: false, is_active: false };
+  S.steps = []; S.dirty = true; renderSeqList(); renderSeqEditor();
+});
+function renderSeqList() {
+  const q = $("seqSearch").value.toLowerCase();
+  const list = S.seqs.filter(s => !q || s.name.toLowerCase().includes(q) || pointName(s.map_point_id).toLowerCase().includes(q));
+  $("seqList").innerHTML = list.map(s => `<div class="item${S.cur?.id === s.id ? " on" : ""}" data-s="${s.id}">
+    <b><span class="dot${s.is_active ? " live" : ""}"></span>${esc(s.name)}</b>
+    <small>${esc(label(TRIGGERS, s.trigger_event))} ${esc(pointName(s.map_point_id))} · ${esc(label(SLOTS, s.time_slot).split(" ")[0])}</small></div>`).join("") || `<p class="hint">No sequences yet.</p>`;
+}
+$("seqList").addEventListener("click", async e => {
+  const it = e.target.closest("[data-s]"); if (!it) return;
+  if (S.dirty && !confirmLeave()) return;
+  const s = S.seqs.find(x => x.id === it.dataset.s);
+  const { data, error } = await sb.from("city_ed_steps").select("*").eq("sequence_id", s.id).order("position");
+  if (error) return fail(error);
+  S.cur = { ...s, map_point_id: s.map_point_id || "" }; S.steps = data.map(st => ({ ...st })); S.dirty = false;
+  renderSeqList(); renderSeqEditor();
+});
+
+function videoOpts(sel, pointId) {
+  const near = S.videos.filter(v => pointId && v.map_point_id === pointId), rest = S.videos.filter(v => !near.includes(v));
+  const o = v => `<option value="${v.id}"${v.id === sel ? " selected" : ""}>${esc(v.title)} · ${esc(label(SLOTS, v.time_slot).split(" ")[0])}</option>`;
+  return `<option value="">Pick a video…</option>` + (near.length ? `<optgroup label="At this map point">${near.map(o).join("")}</optgroup>` : "") + (rest.length ? `<optgroup label="All other videos">${rest.map(o).join("")}</optgroup>` : "");
+}
+function stepLabel(id) { const i = S.steps.findIndex(s => s.id === id); return i < 0 ? "" : `Step ${i + 1}`; }
+
+function renderSeqEditor() {
+  const s = S.cur, ro = canEdit() ? "" : " disabled";
+  if (!s) { $("seqEditor").innerHTML = `<div class="empty">Pick a sequence on the left, or make a new one.</div>`; return; }
+  $("seqEditor").innerHTML = `
+    <div class="row between"><h2>${esc(s.name)}</h2><span class="chip ${s.is_active ? "t" : "a"}">${s.is_active ? "Live in game" : "Draft"}</span></div>
+    <div class="fields">
+      <label>Name<input data-f="name" value="${esc(s.name)}"${ro}></label>
+      <label>When a player…<select data-f="trigger_event"${ro}>${opts(TRIGGERS, s.trigger_event)}</select></label>
+      <label>Map point (variable X)<select data-f="map_point_id"${ro}>${pointOpts(s.map_point_id, "Pick a map point…")}</select></label>
+      <label>Only during<select data-f="time_slot"${ro}>${opts(SLOTS, s.time_slot)}</select></label>
+      <label>Only in<select data-f="weather"${ro}>${opts(WEATHER, s.weather)}</select></label>
+      <label>Priority (higher wins)<input type="number" data-f="priority" value="${+s.priority || 0}"${ro}></label>
+    </div>
+    <div class="row">
+      <label class="row" style="color:var(--ink)"><input type="checkbox" data-f="once_per_player" style="width:auto;min-height:0"${s.once_per_player ? " checked" : ""}${ro}> Play once per player</label>
+      <label class="row" style="color:var(--ink)"><input type="checkbox" data-f="is_active" style="width:auto;min-height:0"${s.is_active ? " checked" : ""}${ro}> Live in game</label>
+    </div>
+    <label style="margin-top:10px">Notes for the team<textarea data-f="description"${ro}>${esc(s.description || "")}</textarea></label>
+    <div class="cue">When a player <b>${esc(label(TRIGGERS, s.trigger_event))}</b> <b>${esc(pointName(s.map_point_id))}</b>${s.map_point_id ? ` (${esc(S.points.find(p => p.id === s.map_point_id)?.region || "")})` : ""}
+      during <b>${esc(label(SLOTS, s.time_slot))}</b> in <b>${esc(label(WEATHER, s.weather))}</b>, play these ${S.steps.length} step(s) in order.</div>
+    <div class="steps" id="steps">${S.steps.map(renderStep).join("") || `<p class="hint">No steps yet. Add a video or a dialogue below.</p>`}</div>
+    ${canEdit() ? `<div class="row"><button data-add="video">+ Video</button><button data-add="dialogue">+ Dialogue</button></div>` : ""}
+    <div class="bar">
+      ${s.id && canEdit() ? `<button class="danger" id="seqDel">Delete sequence</button>` : ""}
+      <button id="seqPrev"${S.steps.length ? "" : " disabled"}>Preview</button>
+      ${canEdit() ? `<button class="primary" id="seqSave">${S.dirty ? "Save changes" : "Saved"}</button>` : ""}
+    </div>`;
+}
+function renderStep(st, i) {
+  const n = S.steps.length, ro = canEdit() ? "" : " disabled";
+  const ctrl = canEdit() ? `<div class="row"><button class="small" data-mv="-1"${i === 0 ? " disabled" : ""} aria-label="Move up">↑</button><button class="small" data-mv="1"${i === n - 1 ? " disabled" : ""} aria-label="Move down">↓</button><button class="small danger" data-rmstep aria-label="Remove step">✕</button></div>` : "";
+  if (st.step_type === "video") {
+    return `<div class="step vid" data-st="${st.id}"><div class="num">${i + 1}${ctrl}</div><div>
+      <div class="row between"><span class="chip t">Video</span><span class="row"><label class="row" style="color:var(--ink)"><input type="checkbox" data-k="loop" style="width:auto;min-height:0"${st.loop ? " checked" : ""}${ro}> Loop until tapped</label></span></div>
+      <div class="sub"><select data-k="video_id"${ro}>${videoOpts(st.video_id, S.cur.map_point_id)}</select></div>
+      <div class="sub"><small class="hint">Dialogue points: lines that appear at a time in this video.</small>
+        ${(st.markers || []).map((m, j) => `<div class="row" data-m="${j}"><input type="number" step="0.1" min="0" data-mk="at" value="${esc(m.at)}" placeholder="sec" style="max-width:90px"${ro}><input data-mk="speaker" value="${esc(m.speaker)}" placeholder="Speaker" style="max-width:160px"${ro}><input data-mk="text" value="${esc(m.text)}" placeholder="Line"${ro}>${canEdit() ? `<button class="small danger" data-rmm>✕</button>` : ""}</div>`).join("")}
+        ${canEdit() ? `<div><button class="small" data-addm>+ Dialogue point</button></div>` : ""}</div>
+    </div></div>`;
+  }
+  return `<div class="step dlg" data-st="${st.id}"><div class="num">${i + 1}${ctrl}</div><div>
+    <span class="chip a">Dialogue</span>
+    <div class="sub"><div class="row"><input data-k="speaker" value="${esc(st.speaker)}" placeholder="Speaker" style="max-width:200px"${ro}></div>
+      <textarea data-k="line" placeholder="What they say"${ro}>${esc(st.line)}</textarea></div>
+    <div class="sub"><small class="hint">Choices (leave empty to continue on tap). Each choice can jump to a step.</small>
+      ${(st.choices || []).map((c, j) => `<div class="row" data-c="${j}"><input data-ck="label" value="${esc(c.label)}" placeholder="Choice text"${ro}><select data-ck="goto"${ro}><option value="">Next step</option>${S.steps.filter(x => x.id !== st.id).map(x => `<option value="${x.id}"${x.id === c.goto ? " selected" : ""}>Go to ${esc(stepLabel(x.id))}</option>`).join("")}<option value="end"${c.goto === "end" ? " selected" : ""}>End sequence</option></select>${canEdit() ? `<button class="small danger" data-rmc>✕</button>` : ""}</div>`).join("")}
+      ${canEdit() ? `<div><button class="small" data-addc>+ Choice</button></div>` : ""}</div>
+  </div></div>`;
+}
+function dirty() { S.dirty = true; const b = $("seqSave"); if (b) b.textContent = "Save changes"; }
+
+$("seqEditor").addEventListener("input", e => {
+  const t = e.target, f = t.dataset.f;
+  if (f) { S.cur[f] = t.type === "checkbox" ? t.checked : t.type === "number" ? +t.value : t.value; dirty(); if (t.tagName === "SELECT" || t.type === "checkbox") { renderSeqEditor(); } return; }
+  const stEl = t.closest("[data-st]"); if (!stEl) return;
+  const st = S.steps.find(x => x.id === stEl.dataset.st);
+  if (t.dataset.k) st[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value || null;
+  if (t.dataset.mk) { const m = st.markers[+t.closest("[data-m]").dataset.m]; m[t.dataset.mk] = t.dataset.mk === "at" ? +t.value : t.value; }
+  if (t.dataset.ck) { const c = st.choices[+t.closest("[data-c]").dataset.c]; c[t.dataset.ck] = t.value || null; }
+  dirty();
+});
+$("seqEditor").addEventListener("click", async e => {
+  const t = e.target;
+  if (t.dataset.add) { S.steps.push(t.dataset.add === "video" ? { id: uid(), step_type: "video", video_id: null, loop: false, markers: [], choices: [], wait_for: "end" } : { id: uid(), step_type: "dialogue", speaker: "", line: "", choices: [], markers: [], wait_for: "tap" }); dirty(); renderSeqEditor(); return; }
+  if (t.id === "seqSave") return saveSeq();
+  if (t.id === "seqDel") return delSeq();
+  if (t.id === "seqPrev") return playSeq();
+  const stEl = t.closest("[data-st]"); if (!stEl) return;
+  const i = S.steps.findIndex(x => x.id === stEl.dataset.st), st = S.steps[i];
+  if (t.dataset.mv) { const j = i + +t.dataset.mv; [S.steps[i], S.steps[j]] = [S.steps[j], S.steps[i]]; }
+  else if (t.dataset.rmstep != null) { S.steps.splice(i, 1); S.steps.forEach(x => (x.choices || []).forEach(c => { if (c.goto === st.id) c.goto = null; })); }
+  else if (t.dataset.addm != null) st.markers = [...(st.markers || []), { at: 0, speaker: "", text: "" }];
+  else if (t.dataset.rmm != null) st.markers.splice(+t.closest("[data-m]").dataset.m, 1);
+  else if (t.dataset.addc != null) st.choices = [...(st.choices || []), { label: "", goto: null }];
+  else if (t.dataset.rmc != null) st.choices.splice(+t.closest("[data-c]").dataset.c, 1);
+  else return;
+  dirty(); renderSeqEditor();
+});
+
+async function saveSeq() {
+  const s = S.cur;
+  if (!s.name.trim()) return toast("Give the sequence a name");
+  if (s.is_active && !s.map_point_id && s.trigger_event !== "manual") return toast("Pick a map point before making it live");
+  if (S.steps.some(st => st.step_type === "video" && !st.video_id)) return toast("Every video step needs a video");
+  const p = S.points.find(x => x.id === s.map_point_id);
+  const row = { name: s.name.trim(), description: s.description || null, trigger_event: s.trigger_event, map_point_id: s.map_point_id || null, region: p?.region || null, time_slot: s.time_slot, weather: s.weather, priority: +s.priority || 0, once_per_player: !!s.once_per_player, is_active: !!s.is_active };
+  const btn = $("seqSave"); btn.disabled = true; btn.textContent = "Saving…";
+  try {
+    let saved;
+    if (s.id) { const r = await sb.from("city_ed_sequences").update(row).eq("id", s.id).select().single(); if (r.error) throw r.error; saved = r.data; }
+    else { const r = await sb.from("city_ed_sequences").insert(row).select().single(); if (r.error) throw r.error; saved = r.data; }
+    const keep = S.steps.map(x => x.id);
+    let del = sb.from("city_ed_steps").delete().eq("sequence_id", saved.id);
+    if (keep.length) del = del.not("id", "in", `(${keep.join(",")})`);
+    const d = await del; if (d.error) throw d.error;
+    if (S.steps.length) {
+      // Two passes avoid position clashes when steps are reordered.
+      const tmp = S.steps.map((st, i) => stepRow(st, saved.id, 10000 + i));
+      let r = await sb.from("city_ed_steps").upsert(tmp); if (r.error) throw r.error;
+      r = await sb.from("city_ed_steps").upsert(S.steps.map((st, i) => stepRow(st, saved.id, i + 1))); if (r.error) throw r.error;
+    }
+    S.cur = { ...saved, map_point_id: saved.map_point_id || "" };
+    const idx = S.seqs.findIndex(x => x.id === saved.id); if (idx >= 0) S.seqs[idx] = saved; else S.seqs.unshift(saved);
+    S.dirty = false; renderSeqList(); renderSeqEditor(); toast("Saved");
+  } catch (e) { fail(e); btn.disabled = false; btn.textContent = "Save changes"; }
+}
+function stepRow(st, seqId, position) {
+  const dlg = st.step_type === "dialogue";
+  const choices = (st.choices || []).filter(c => c.label && c.label.trim()).map(c => ({ label: c.label.trim(), goto: c.goto || null }));
+  return { id: st.id, sequence_id: seqId, position, step_type: st.step_type,
+    video_id: dlg ? null : st.video_id, loop: dlg ? false : !!st.loop,
+    speaker: dlg ? (st.speaker || null) : null, line: dlg ? (st.line || null) : null,
+    choices: dlg ? choices : [], markers: dlg ? [] : (st.markers || []).filter(m => m.text).map(m => ({ at: +m.at || 0, speaker: m.speaker || "", text: m.text })).sort((a, b) => a.at - b.at),
+    wait_for: dlg ? (choices.length ? "choice" : "tap") : (st.loop ? "tap" : "end") };
+}
+async function delSeq() {
+  if (!confirm(`Delete the sequence "${S.cur.name}"? Its steps go with it. The videos stay in the library.`)) return;
+  const { error } = await sb.from("city_ed_sequences").delete().eq("id", S.cur.id);
+  if (error) return fail(error);
+  S.seqs = S.seqs.filter(x => x.id !== S.cur.id); S.cur = null; S.steps = []; S.dirty = false; renderSeqList(); renderSeqEditor(); toast("Deleted");
+}
+
+/* ---------- Sequence preview: plays steps in order like the game will ---------- */
+async function playSeq() {
+  const steps = S.steps;
+  modal(`<div class="row between"><h3>Preview · ${esc(S.cur.name)}</h3><button class="small ghost" data-close>Close</button></div>
+    <div class="stage" id="stage"><video playsinline></video><div class="sub-line" id="subl"></div></div>
+    <p class="hint" id="pstat"></p>`);
+  const vid = $("sheet").querySelector("video"), stage = $("stage");
+  let i = 0;
+  const go = async idx => {
+    stage.querySelector(".dialog")?.remove(); $("subl").textContent = ""; vid.onended = null; vid.ontimeupdate = null; vid.onclick = null;
+    if (idx == null || idx < 0 || idx >= steps.length) { $("pstat").textContent = "End of sequence."; vid.pause(); return; }
+    i = idx; const st = steps[i]; $("pstat").textContent = `Step ${i + 1} of ${steps.length}`;
+    if (st.step_type === "video") {
+      const v = videoById(st.video_id); if (!v) { $("pstat").textContent += " · no video picked, skipping"; return go(i + 1); }
+      vid.src = await signed(v.storage_path); vid.loop = !!st.loop; vid.play().catch(() => {});
+      const marks = (st.markers || []).filter(m => m.text);
+      vid.ontimeupdate = () => { const m = [...marks].reverse().find(m => vid.currentTime >= (+m.at || 0)); $("subl").innerHTML = m ? `${m.speaker ? `<b>${esc(m.speaker)}:</b> ` : ""}${esc(m.text)}` : ""; };
+      if (st.loop) { $("pstat").textContent += " · looping, tap the video to continue"; vid.onclick = () => go(i + 1); }
+      else vid.onended = () => go(i + 1);
+    } else {
+      const box = document.createElement("div"); box.className = "dialog";
+      const choices = (st.choices || []).filter(c => c.label);
+      box.innerHTML = `<b>${esc(st.speaker || "")}</b><div>${esc(st.line || "")}</div><div class="row">${choices.length ? choices.map((c, j) => `<button class="small" data-j="${j}">${esc(c.label)}</button>`).join("") : `<button class="small primary" data-j="-1">Continue</button>`}</div>`;
+      box.addEventListener("click", ev => { const b = ev.target.closest("[data-j]"); if (!b) return; const j = +b.dataset.j; if (j < 0) return go(i + 1); const g = choices[j].goto; go(g === "end" ? -1 : g ? steps.findIndex(x => x.id === g) : i + 1); });
+      stage.appendChild(box);
+    }
+  };
+  go(0).catch(fail);
+}
+
+/* =================== MAP POINTS =================== */
+$("newPoint").addEventListener("click", () => editPoint(null));
+function renderPoints() {
+  $("newPoint").hidden = !canEdit();
+  const regions = [...new Set(S.points.map(p => p.region))];
+  const vc = id => S.videos.filter(v => v.map_point_id === id).length, sc = id => S.seqs.filter(s => s.map_point_id === id).length;
+  $("pointList").innerHTML = regions.map(r => `<div class="region"><h3>${esc(r)}</h3><div class="scroll"><table>
+    <thead><tr><th>Name</th><th>ID (variable)</th><th>Kind</th><th>Videos</th><th>Sequences</th><th></th></tr></thead><tbody>
+    ${S.points.filter(p => p.region === r).map(p => `<tr><td>${p.parent_id ? "↳ " : ""}${esc(p.name)}</td><td><code>${esc(p.id)}</code></td><td>${esc(p.kind)}</td><td>${vc(p.id)}</td><td>${sc(p.id)}</td><td>${canEdit() ? `<button class="small" data-pe="${esc(p.id)}">Edit</button>` : ""}</td></tr>`).join("")}
+    </tbody></table></div></div>`).join("");
+}
+$("pointList").addEventListener("click", e => { const id = e.target.dataset.pe; if (id) editPoint(S.points.find(p => p.id === id)); });
+function editPoint(p) {
+  const isNew = !p; p = p || { id: "", name: "", region: "", parent_id: "", kind: "location", sort_order: 0, notes: "" };
+  const regions = [...new Set(S.points.map(x => x.region))];
+  modal(`<div class="row between"><h3>${isNew ? "Add" : "Edit"} map point</h3><button class="small ghost" data-close>Close</button></div>
+    <div class="fields">
+      <label>Name<input id="pName" value="${esc(p.name)}"></label>
+      <label>ID (lowercase, used by the game)<input id="pId" value="${esc(p.id)}" ${isNew ? "" : "disabled"} placeholder="sx-03.lobby"></label>
+      <label>Region<input id="pRegion" list="regList" value="${esc(p.region)}"><datalist id="regList">${regions.map(r => `<option value="${esc(r)}">`).join("")}</datalist></label>
+      <label>Inside<select id="pParent">${pointOpts(p.parent_id || "", "Nothing (top level)")}</select></label>
+      <label>Kind<select id="pKind">${opts(KINDS.map(k => [k, k]), p.kind)}</select></label>
+      <label>Sort order<input id="pSort" type="number" value="${+p.sort_order || 0}"></label>
+    </div>
+    <label>Notes<textarea id="pNotes">${esc(p.notes || "")}</textarea></label>
+    <p class="err" id="pErr"></p>
+    <div class="bar">${!isNew ? `<button class="danger" id="pDel">Delete</button>` : ""}<button class="primary" id="pSave">Save</button></div>`);
+  $("pName").addEventListener("input", () => { if (isNew && !$("pId")._touched) $("pId").value = $("pName").value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60); });
+  $("pId").addEventListener("input", () => $("pId")._touched = true);
+  $("pSave").addEventListener("click", async () => {
+    const row = { name: $("pName").value.trim(), region: $("pRegion").value.trim(), parent_id: $("pParent").value || null, kind: $("pKind").value, sort_order: +$("pSort").value || 0, notes: $("pNotes").value || null };
+    if (!row.name || !row.region) return $("pErr").textContent = "Name and region are required.";
+    let r;
+    if (isNew) { row.id = $("pId").value.trim(); if (!/^[a-z0-9][a-z0-9._-]{1,80}$/.test(row.id)) return $("pErr").textContent = "ID: lowercase letters, numbers, dots and dashes."; r = await sb.from("city_ed_map_points").insert(row).select().single(); }
+    else r = await sb.from("city_ed_map_points").update(row).eq("id", p.id).select().single();
+    if (r.error) return $("pErr").textContent = r.error.message;
+    if (isNew) S.points.push(r.data); else Object.assign(S.points.find(x => x.id === p.id), r.data);
+    S.points.sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
+    closeModal(); renderPoints(); fillVideoFilters(); toast("Saved");
+  });
+  $("pDel")?.addEventListener("click", async () => {
+    if (!confirm(`Delete map point "${p.name}"? Videos and sequences using it will be left without a map point.`)) return;
+    const { error } = await sb.from("city_ed_map_points").delete().eq("id", p.id);
+    if (error) return $("pErr").textContent = error.message;
+    S.points = S.points.filter(x => x.id !== p.id);
+    S.videos.forEach(v => { if (v.map_point_id === p.id) v.map_point_id = null; }); S.seqs.forEach(s => { if (s.map_point_id === p.id) s.map_point_id = null; });
+    closeModal(); renderPoints(); fillVideoFilters(); toast("Deleted");
+  });
+}
+
+/* =================== STAFF =================== */
+async function renderStaff() {
+  const { data, error } = await sb.rpc("city_ed_staff_list");
+  if (error) return fail(error);
+  $("staffList").innerHTML = `<table><thead><tr><th>Account</th><th>Role</th><th>Added</th><th></th></tr></thead><tbody>
+    <tr><td>You (owner)</td><td>Owner</td><td></td><td></td></tr>
+    ${data.map(s => `<tr><td>${esc(s.email)}</td><td>${esc(s.role)}</td><td>${esc(new Date(s.added_at).toLocaleDateString())}</td><td><button class="small danger" data-rmst="${s.user_id}">Remove</button></td></tr>`).join("")}</tbody></table>`;
+}
+$("staffForm").addEventListener("submit", async e => {
+  e.preventDefault(); $("staffErr").textContent = "";
+  const { error } = await sb.rpc("city_ed_staff_add", { p_email: $("staffEmail").value, p_role: $("staffRole").value });
+  if (error) return $("staffErr").textContent = error.message;
+  $("staffEmail").value = ""; renderStaff(); toast("Added");
+});
+$("staffList").addEventListener("click", async e => {
+  const id = e.target.dataset.rmst; if (!id) return;
+  if (!confirm("Remove this person from the editor?")) return;
+  const { error } = await sb.rpc("city_ed_staff_remove", { p_user: id });
+  if (error) return fail(error); renderStaff();
+});
+
+window.addEventListener("beforeunload", e => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
+boot().catch(fail);
+}
