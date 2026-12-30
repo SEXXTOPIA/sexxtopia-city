@@ -213,33 +213,50 @@ async function addFiles(files) {
   $("queue").scrollIntoView({ behavior: "smooth", block: "start" });
   for (const it of added) if (it.state === "ready") { it.duration = await probeDuration(it.file); renderQueue(); }
 }
+async function splitFile(file, dur, onStatus) {
+  const MB = window.Mediabunny, TARGET = 45 * 1024 * 1024;
+    // Start with equal slices; any slice that comes out over the cap is cut in half again (bitrate varies through a film).
+    const n0 = Math.ceil(file.size / TARGET), todo = [], parts = [];
+    for (let k = 0; k < n0; k++) todo.push([k * dur / n0, Math.min(dur, (k + 1) * dur / n0)]);
+    let doneLen = 0;
+    while (todo.length) {
+      const [a, b] = todo.shift();
+      onStatus(`splitting… ${Math.round(doneLen / dur * 100)}% (${parts.length} part${parts.length === 1 ? "" : "s"} ready)`, Math.round(doneLen / dur * 100));
+      const input = new MB.Input({ source: new MB.BlobSource(file), formats: MB.ALL_FORMATS });
+      const target = new MB.BufferTarget();
+      const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: "in-memory" }), target });
+      const conv = await MB.Conversion.init({ input, output, trim: { start: a, end: b } });
+      if (!conv.isValid) throw new Error("this video's format can't be split here");
+      await conv.execute();
+      const blob = new Blob([target.buffer], { type: "video/mp4" });
+      if (blob.size > TARGET + 3 * 1024 * 1024) {
+        if (b - a < 2) throw new Error("a 2-second stretch is over 50 MB; export the video at a lower bitrate");
+        const mid = (a + b) / 2; todo.unshift([a, mid], [mid, b]); continue;
+      }
+      parts.push({ blob, start: a, end: b }); doneLen += b - a;
+    }
+    parts.sort((x, y) => x.start - y.start);
+  return parts;
+}
+async function fileDuration(file) {
+  const MB = window.Mediabunny;
+  const probe = new MB.Input({ source: new MB.BlobSource(file), formats: MB.ALL_FORMATS });
+  const d = await probe.computeDuration();
+  if (!d || !isFinite(d)) throw new Error("couldn't read the video's length");
+  return d;
+}
 /* ---------- Auto-split: cut a big video into parts under 45 MB, without re-encoding when possible ---------- */
 async function autoSplit(it) {
   const MB = window.Mediabunny, TARGET = 45 * 1024 * 1024;
   if (!MB?.Conversion) return setQ(it, { state: "failed: this browser can't split video. Use a current Chrome or Edge." });
   try {
-    const dur = it.duration || await probeDuration(it.file);
-    if (!dur) throw new Error("couldn't read the video's length");
-    let n = Math.ceil(it.file.size / TARGET), parts;
-    for (let attempt = 0; attempt < 3; attempt++, n++) {
-      parts = [];
-      const len = dur / n;
-      for (let k = 0; k < n; k++) {
-        setQ(it, { state: `splitting… part ${k + 1} of ${n}`, pct: Math.round(k / n * 100) });
-        const input = new MB.Input({ source: new MB.BlobSource(it.file), formats: MB.ALL_FORMATS });
-        const target = new MB.BufferTarget();
-        const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: "in-memory" }), target });
-        const conv = await MB.Conversion.init({ input, output, trim: { start: k * len, end: Math.min(dur, (k + 1) * len) } });
-        if (!conv.isValid) throw new Error("this video's format can't be split here");
-        conv.onProgress = p => setQ(it, { pct: Math.round((k + p) / n * 100) });
-        await conv.execute();
-        const blob = new Blob([target.buffer], { type: "video/mp4" });
-        if (blob.size > MAX_BYTES) { parts = null; break; }
-        parts.push({ blob, start: k * len, end: Math.min(dur, (k + 1) * len) });
-      }
-      if (parts) break;
-    }
-    if (!parts) throw new Error("parts still came out over 50 MB");
+    setQ(it, { state: "reading the video…", pct: 0 });
+    // Read the length from the file itself; tablets' players often give up on big files.
+    let dur = it.duration;
+    if (!dur) { const probe = new MB.Input({ source: new MB.BlobSource(it.file), formats: MB.ALL_FORMATS }); dur = await probe.computeDuration(); }
+    if (!dur || !isFinite(dur)) throw new Error("couldn't read the video's length");
+    it.duration = dur;
+    const parts = await splitFile(it.file, dur, (msg, pct) => setQ(it, { state: msg, pct }));
     const base = it.title.trim() || "Video", idx = S.queue.indexOf(it);
     const items = parts.map((p, k) => ({ ...it, id: uid(), file: new File([p.blob], `${base.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-part${k + 1}.mp4`, { type: "video/mp4" }),
       title: `${base} (part ${k + 1} of ${parts.length})`, duration: p.end - p.start, pct: 0, state: "ready" }));
@@ -770,7 +787,8 @@ async function openScreen(key, t, w, part) {
       let row = { project_id: S.P, screen_key: key, time_slot: t, weather: w, part, title: $("scrTitle").value.trim() || null, ai_notes: $("scrNotes").value || null };
       let oldPath = null;
       if (f) {
-        if (f.size > MAX_BYTES) throw new Error(`File is ${fmtSize(f.size)}; the limit is 50 MB.${d.kind === "video" ? " Cut it into parts." : ""}`);
+        if (f.size > MAX_BYTES && d.kind === "video" && !d.matrix && !r) return uploadScreenParts(d, f, part, btn);
+        if (f.size > MAX_BYTES) throw new Error(`File is ${fmtSize(f.size)}; the limit is 50 MB.${d.kind === "video" ? (d.matrix ? " Export a smaller version." : " Use “Add next part” on an empty slot and it will auto-split.") : ""}`);
         if (!typeOk(mimeOf(f))) throw new Error("Wrong file type for this screen.");
         const { data: { session } } = await sb.auth.getSession();
         const safe = f.name.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
@@ -796,6 +814,27 @@ async function openScreen(key, t, w, part) {
     await sb.storage.from(C.bucket).remove([r.storage_path]);
     S.screens = S.screens.filter(x => x.id !== r.id); closeModal(); renderScreens(); toast("Removed");
   });
+}
+
+async function uploadScreenParts(d, f, firstPart, btn) {
+  const say = (m, p) => { $("scrErr").textContent = ""; btn.textContent = m; if (p != null) $("scrProg").style.width = p + "%"; };
+  try {
+    btn.disabled = true;
+    say("Reading the video…", 0);
+    const dur = await fileDuration(f);
+    const parts = await splitFile(f, dur, (m, p) => say(m, p));
+    const { data: { session } } = await sb.auth.getSession();
+    const base = ($("scrTitle").value.trim() || f.name.replace(/\.[^.]+$/, "")), notes = $("scrNotes").value || null;
+    for (const [k, p] of parts.entries()) {
+      const part = firstPart + k, path = `screens/${d.key}/any_any_p${part}-${Date.now()}.mp4`;
+      await tusUpload(new File([p.blob], `part${part}.mp4`, { type: "video/mp4" }), path, session.access_token, pct => say(`Uploading part ${k + 1} of ${parts.length}… ${pct}%`, pct));
+      const row = { project_id: S.P, screen_key: d.key, time_slot: "any", weather: "any", part, title: `${base} (part ${k + 1} of ${parts.length})`, ai_notes: notes, storage_path: path, mime: "video/mp4", size_bytes: p.blob.size, duration_s: p.end - p.start };
+      const { data, error } = await sb.from("city_ed_screens").insert(row).select().single();
+      if (error) { await sb.storage.from(C.bucket).remove([path]); throw error; }
+      S.screens = S.screens.filter(x => x.id !== data.id).concat(data);
+    }
+    closeModal(); renderScreens(); toast(`Uploaded ${parts.length} parts. They play back to back.`, 5000);
+  } catch (e) { console.error(e); $("scrErr").textContent = e.message || String(e); btn.disabled = false; btn.textContent = "Upload"; }
 }
 
 /* =================== AI INSTRUCTIONS =================== */
