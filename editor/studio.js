@@ -301,7 +301,6 @@ window.makeStudio = function makeStudio(ctx) {
 
   /* ---------- wiring ---------- */
   $("stPick").addEventListener("change", e => { const id = e.target.value; e.target.value = ""; if (id) addVideo(id); });
-  $("stFileBtn").addEventListener("click", () => $("stFile").click());
   $("stFile").addEventListener("change", e => { addFiles([...e.target.files]); e.target.value = ""; });
   $("stPlay").addEventListener("click", () => T.playing ? pause() : play());
   $("stSplit").addEventListener("click", split);

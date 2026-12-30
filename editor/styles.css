@@ -123,3 +123,9 @@ code{font-size:12px;color:var(--teal);overflow-wrap:anywhere}
 .st-save{margin-top:16px;display:grid;gap:10px}.st-save p{margin:0}
 button:disabled{opacity:.4;cursor:default}
 .timeline .rail{position:relative}
+
+/* File inputs stay in the page (not display:none) and open from a <label>, which every tablet and phone browser allows. */
+.vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.pickl{cursor:pointer;display:inline-block;padding:10px 4px;font-weight:600}
+.btnlike{display:inline-flex;align-items:center;cursor:pointer;border:1px solid var(--line);background:var(--panel2);border-radius:8px;padding:9px 14px;min-height:42px}
+.vh:focus-visible + *, label:focus-within{outline:2px solid var(--teal);outline-offset:2px}
