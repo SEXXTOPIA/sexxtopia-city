@@ -18,6 +18,8 @@
     <button data-tab="studio">Cut &amp; merge</button>
     <button data-tab="screens">Game screens</button>
     <button data-tab="map">Map points</button>
+    <button data-tab="interiors">Interiors</button>
+    <button data-tab="venue">Venue</button>
     <button data-tab="ai">AI instructions</button>
     <button data-tab="staff" id="staffTab" hidden>Staff</button>
   </nav>
@@ -137,6 +139,21 @@
     <div id="pointList"></div>
   </section>
 
+  <!-- INTERIORS -->
+  <section id="v-interiors" class="view single" hidden>
+    <div class="row between"><h2>Interiors</h2><select id="inPoint" aria-label="Building" style="max-width:420px"></select></div>
+    <p class="hint">The inside of each building: a floor plan per level, with zones and their max occupancy, seats players can take, and speakers for proximity audio.</p>
+    <div class="row in-levels" id="inLevels"></div>
+    <div id="inBody"></div>
+  </section>
+
+  <!-- VENUE -->
+  <section id="v-venue" class="view single" hidden>
+    <div class="row between"><h2>Venue</h2><select id="vnPoint" aria-label="Venue" style="max-width:420px"></select></div>
+    <p class="hint">Run the club: who dances where and when, and what music plays through the building.</p>
+    <div id="vnBody"></div>
+  </section>
+
   <!-- STAFF -->
   <section id="v-staff" class="view single" hidden>
     <h2>Editor staff</h2>
@@ -160,6 +177,7 @@
 <script src="config.js"></script>
 <script src="history.js"></script>
 <script src="studio.js"></script>
+<script src="venues.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
