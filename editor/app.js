@@ -70,12 +70,19 @@ async function boot() {
   if (error) return fail(error);
   S.me = me;
   $("signOut").hidden = false;
-  if (!me.view) { show("denied"); return; }
+  const venueOnly = !me.view && (me.venues || []).length > 0; // e.g. a club owner: Venue tab only
+  if (!me.view && !venueOnly) { show("denied"); return; }
   $("tabs").hidden = false; $("staffTab").hidden = !me.owner;
+  if (venueOnly) {
+    document.querySelectorAll("#tabs button").forEach(b => b.hidden = b.dataset.tab !== "venue");
+    S.P = "sexxtopia-city";
+    await loadAll();
+    tab("venue"); return;
+  }
   await loadProjects();
   await loadAll();
   const want = location.hash.slice(1);
-  tab(["sequences", "videos", "studio", "screens", "map", "ai", "staff"].includes(want) && (want !== "staff" || me.owner) ? want : "sequences");
+  tab(["sequences", "videos", "studio", "screens", "map", "interiors", "venue", "ai", "staff"].includes(want) && (want !== "staff" || me.owner) ? want : "sequences");
 }
 function show(which) {
   ["login", "denied"].forEach(id => $(id).hidden = id !== which);
@@ -87,9 +94,9 @@ function tab(name) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
   $("v-" + name).hidden = false;
   history.replaceState(null, "", "#" + name);
-  ({ sequences: renderSeqList, videos: renderVideos, studio: () => studio.open(), screens: renderScreens, map: renderPoints, ai: renderAiList, staff: renderStaff })[name]();
+  ({ sequences: renderSeqList, videos: renderVideos, studio: () => studio.open(), screens: renderScreens, map: renderPoints, interiors: () => venues.openInteriors(), venue: () => venues.openVenue(), ai: renderAiList, staff: renderStaff })[name]();
 }
-$("tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (!b) return; if (S.dirty && !confirmLeave()) return; tab(b.dataset.tab); });
+$("tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (!b) return; if (S.dirty && !confirmLeave()) return; if (venues.dirty && !$("v-interiors").hidden && !confirm("Leave this interior without saving?")) return; tab(b.dataset.tab); });
 function confirmLeave() { return window.confirm ? confirm("You have unsaved changes to this sequence. Leave anyway?") : true; }
 
 async function loadProjects() {
@@ -902,6 +909,7 @@ async function addToLibrary(out, title, from, notes, onPct) {
   if (error) { await sb.storage.from(C.bucket).remove([path]); throw error; }
   S.videos.unshift(data);
 }
+const venues = window.makeVenues({ sb, S, $, esc, toast, fail, uid, signed, canEdit, modal, closeModal, opts, fmtDur, fmtSize, bucket: C.bucket, maxBytes: MAX_BYTES, mimeOf, isAudio });
 const studio = window.makeStudio({ $, esc, toast, fail, uid, fmtDur, fmtSize, signed, videoById, canEdit, addToLibrary, maxBytes: MAX_BYTES, videos: () => onlyVideos() });
 
 /* ---------- Keyboard: Ctrl/Cmd+Z undo, Ctrl+Shift+Z or Ctrl+Y redo ---------- */
@@ -919,6 +927,6 @@ document.addEventListener("keydown", e => {
   } else if (inStudio && !typing) studio.key(e);
 });
 
-window.addEventListener("beforeunload", e => { if (S.dirty || studio.dirty) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("beforeunload", e => { if (S.dirty || studio.dirty || venues.dirty) { e.preventDefault(); e.returnValue = ""; } });
 boot().catch(fail);
 }
